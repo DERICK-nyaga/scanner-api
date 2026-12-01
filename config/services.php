@@ -35,4 +35,13 @@ return [
         ],
     ],
 
+    'sms_gateway' => [
+        'simulate' => env('SMS_SIMULATE', true),
+        'driver' => env('SMS_GATEWAY_DRIVER', 'log'), // 'log' | 'africastalking' | 'http'
+        'username' => env('AFRICASTALKING_USERNAME'),
+        'api_key' => env('AFRICASTALKING_API_KEY'),
+        'sender_id' => env('SMS_SENDER_ID'),
+        'webhook_secret' => env('SMS_WEBHOOK_SECRET'),
+    ],
+
 ];
