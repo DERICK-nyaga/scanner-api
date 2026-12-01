@@ -17,6 +17,7 @@
     $defaultTpl = ($templates ?? collect())->firstWhere('is_default', true) ?? ($templates ?? collect())->first();
     $selectedTplId = old('template_id', $campaign->sms_message_template_id ?? $defaultTpl?->id);
     $initialMessage = old('default_message', filled($campaign->default_message) ? $campaign->default_message : ($defaultTpl?->body ?? ''));
+    $initialFailedCount = (int) ($campaign->total_failed ?? 0);
 @endphp
 
 <div class="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-50/70 via-slate-50 to-slate-100/80 py-6 px-4 sm:px-6 lg:px-8 antialiased selection:bg-indigo-600 selection:text-white"
@@ -350,13 +351,23 @@
                         Eligible Queue: <strong id="eligible-queue-pill" class="font-mono font-semibold text-emerald-700">{{ $campaign->total_eligible }}</strong>
                     </span>
 
-                    <button type="button" id="send-batches-btn"
-                            class="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-sm font-semibold rounded-xl shadow-sm shadow-indigo-600/25 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
-                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 12 3.269 3.125A59.769 59.769 0 0 1 21.485 12 59.768 59.768 0 0 1 3.27 20.875L5.999 12Zm0 0h7.5" />
-                        </svg>
-                        <span>Send Messages in Batches</span>
-                    </button>
+                    <div class="flex flex-wrap items-center gap-2.5">
+                        <button type="button" id="retry-failed-btn"
+                                class="{{ ($initialFailedCount > 0 || $campaign->status === 'completed_with_errors') ? 'inline-flex' : 'hidden' }} items-center justify-center gap-2 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/90 active:scale-[0.98] text-sm font-semibold rounded-xl shadow-2xs transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
+                            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+                            </svg>
+                            <span>Retry Failed (<span id="retry-failed-count" class="font-mono tabular-nums">{{ $initialFailedCount }}</span>)</span>
+                        </button>
+
+                        <button type="button" id="send-batches-btn"
+                                class="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-sm font-semibold rounded-xl shadow-sm shadow-indigo-600/25 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
+                            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M6 12 3.269 3.125A59.769 59.769 0 0 1 21.485 12 59.768 59.768 0 0 1 3.27 20.875L5.999 12Zm0 0h7.5" />
+                            </svg>
+                            <span>Send Messages in Batches</span>
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -489,6 +500,8 @@
         const updateTemplateBtn = document.getElementById('update-template-btn');
         const deleteTemplateBtn = document.getElementById('delete-template-btn');
         const resetMasterlistBtn = document.getElementById('reset-masterlist-btn');
+        const retryFailedBtn = document.getElementById('retry-failed-btn');
+        const retryFailedCountEl = document.getElementById('retry-failed-count');
         const fileInput = document.getElementById('masterlist_file');
         const auditBox = document.getElementById('audit-result');
         const realtimeSentEl = document.getElementById('realtime-sent-counter');
@@ -498,6 +511,13 @@
         let pollTimer = null;
         let tallyHeartbeatTimer = null;
         let receivedLivePush = false;
+        let isRetryingFailed = false;
+        let currentCampaignState = {
+            id: campaignId,
+            status: @json($campaign->status),
+            total_failed: {{ (int) ($campaign->total_failed ?? 0) }},
+        };
+        let currentAuditState = null;
 
         function stopTallyHeartbeat() {
             if (tallyHeartbeatTimer) {
@@ -721,6 +741,28 @@
             box.classList.remove('hidden');
         }
 
+        function syncRetryFailedButton(campaign = currentCampaignState, audit = currentAuditState) {
+            if (!retryFailedBtn) return;
+
+            const failedCount = Number(
+                audit?.failed_count
+                ?? campaign?.failed_count
+                ?? campaign?.total_failed
+                ?? document.getElementById('stat-failed')?.textContent
+                ?? 0
+            );
+            const status = campaign?.status ?? currentCampaignState?.status ?? '';
+
+            if (retryFailedCountEl) {
+                retryFailedCountEl.textContent = String(failedCount);
+            }
+
+            const shouldShow = failedCount > 0 || status === 'completed_with_errors';
+            retryFailedBtn.classList.toggle('hidden', !shouldShow);
+            retryFailedBtn.classList.toggle('inline-flex', shouldShow);
+            retryFailedBtn.disabled = isRetryingFailed || status === 'processing' || failedCount <= 0;
+        }
+
         function getSmsBadgeMarkup(smsStatus) {
             const status = smsStatus || 'pending';
             const classes = {
@@ -739,6 +781,9 @@
         }
 
         function updateStats(data) {
+            if (!data) return;
+            currentCampaignState = { ...currentCampaignState, ...data };
+
             if (data.total_extracted !== undefined) document.getElementById('stat-extracted').textContent = data.total_extracted;
             if (data.total_eligible !== undefined) {
                 document.getElementById('stat-eligible').textContent = data.total_eligible;
@@ -767,6 +812,8 @@
             if (data.status && !isProcessing) {
                 stopTallyHeartbeat();
             }
+
+            syncRetryFailedButton(currentCampaignState, currentAuditState);
         }
 
         function applyTableFilter() {
@@ -777,6 +824,19 @@
             });
         }
         searchInput?.addEventListener('input', applyTableFilter);
+
+        async function loadCampaign() {
+            const res = await fetch(`${apiBase}/campaigns/${campaignId}`, { headers: { 'Accept': 'application/json' } });
+            const json = await parseResponse(res);
+            if (!res.ok || !json.data) {
+                return null;
+            }
+            if (json.audit) {
+                currentAuditState = json.audit;
+            }
+            updateStats(json.data);
+            return json;
+        }
 
         async function loadContacts(silentOnError = false) {
             const res = await fetch(`${apiBase}/campaigns/${campaignId}/contacts`, { headers: { 'Accept': 'application/json' } });
@@ -860,19 +920,18 @@
             }
 
             pollTimer = setInterval(async () => {
-                const res = await fetch(`${apiBase}/campaigns/${campaignId}`, { headers: { 'Accept': 'application/json' } });
-                const json = await parseResponse(res);
-                if (!res.ok || !json.data) {
+                const campaignJson = await loadCampaign();
+                if (!campaignJson?.data) {
                     stopPolling();
                     return;
                 }
 
-                handleCampaignPayload(json.data);
+                handleCampaignPayload(campaignJson.data);
                 if (!receivedLivePush) {
                     await loadContacts(true);
                 }
 
-                if (json.data.status !== 'processing') {
+                if (campaignJson.data.status !== 'processing') {
                     stopPolling();
                 }
             }, 3000);
@@ -901,6 +960,7 @@
                     showAlert(json.message || 'Could not reset masterlist.', 'error');
                     return;
                 }
+                currentAuditState = null;
                 if (fileInput) fileInput.value = '';
                 resetAuditBox();
                 syncRealtimeSentCounter(0, 0, false);
@@ -909,6 +969,7 @@
                 await loadContacts(false);
             } finally {
                 setButtonBusy(resetMasterlistBtn, false);
+                syncRetryFailedButton(currentCampaignState, currentAuditState);
             }
         });
 
@@ -931,12 +992,14 @@
                     return;
                 }
 
+                currentAuditState = null;
                 resetAuditBox();
                 showAlert(json.message || 'Contacts extracted and saved successfully.');
                 if (json.campaign) updateStats(json.campaign);
                 await loadContacts(false);
             } finally {
                 setButtonBusy(btn, false);
+                syncRetryFailedButton(currentCampaignState, currentAuditState);
             }
         });
 
@@ -969,6 +1032,56 @@
                 startPollingIfProcessing(json.campaign?.status || 'processing');
             } finally {
                 setButtonBusy(btn, false);
+                syncRetryFailedButton(currentCampaignState, currentAuditState);
+            }
+        });
+
+        retryFailedBtn?.addEventListener('click', async () => {
+            if (isRetryingFailed) return;
+            isRetryingFailed = true;
+            setButtonBusy(retryFailedBtn, true, 'Retrying...');
+
+            try {
+                const message = document.getElementById('default_message')?.value || '';
+                const batchSize = Number(document.getElementById('batch_size')?.value || 0);
+                const payload = {};
+                if (message.trim() !== '') payload.message = message.trim();
+                if (batchSize > 0) payload.batch_size = batchSize;
+
+                const res = await fetch(`${apiBase}/campaigns/${campaignId}/retry-failed`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': csrfToken,
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify(payload)
+                });
+                const json = await parseResponse(res);
+
+                await Promise.all([
+                    loadCampaign(),
+                    loadContacts(true),
+                ]);
+
+                if (!res.ok) {
+                    showAlert(json.message || `Could not retry failed contacts (HTTP ${res.status}).`, 'error');
+                    return;
+                }
+
+                showAlert(json.message || 'Failed contacts queued for retry.');
+                if (json.campaign) updateStats(json.campaign);
+                startPollingIfProcessing(json.campaign?.status || 'processing');
+            } catch (_) {
+                await Promise.all([
+                    loadCampaign(),
+                    loadContacts(true),
+                ]);
+                showAlert('Network or server error while retrying failed contacts.', 'error');
+            } finally {
+                isRetryingFailed = false;
+                setButtonBusy(retryFailedBtn, false);
+                syncRetryFailedButton(currentCampaignState, currentAuditState);
             }
         });
 
@@ -986,6 +1099,9 @@
                     return;
                 }
 
+                currentAuditState = audit;
+                syncRetryFailedButton(currentCampaignState, currentAuditState);
+
                 if (audit.all_eligible_sent) {
                     auditBox.className = 'p-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-xs text-emerald-900 font-medium';
                     auditBox.textContent = `Verified: All ${audit.eligible_total} eligible masterlist numbers have been sent (${audit.sent_count} sent, ${audit.failed_count} failed).`;
@@ -999,9 +1115,13 @@
         });
 
         document.getElementById('refresh-table-btn').addEventListener('click', async () => {
-            await loadContacts(false);
+            await Promise.all([
+                loadCampaign(),
+                loadContacts(false),
+            ]);
         });
 
+        syncRetryFailedButton(currentCampaignState, currentAuditState);
         startPollingIfProcessing(@json($campaign->status));
     })();
 </script>
