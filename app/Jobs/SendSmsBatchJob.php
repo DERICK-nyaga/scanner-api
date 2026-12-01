@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 class SendSmsBatchJob implements ShouldQueue
@@ -27,7 +28,7 @@ class SendSmsBatchJob implements ShouldQueue
         public int $campaignId,
         public array $contactIds,
         public string $messageBody,
-        public bool $simulate = true
+        public ?bool $simulate = null
     ) {}
 
     public function handle(): void
@@ -41,7 +42,10 @@ class SendSmsBatchJob implements ShouldQueue
             return;
         }
 
-        $simulate = isset($this->simulate) ? $this->simulate : true;
+        $simulate = isset($this->simulate)
+            ? $this->simulate
+            : (bool) config('services.sms_gateway.simulate', true);
+
         $now = now();
 
         try {
@@ -80,9 +84,7 @@ class SendSmsBatchJob implements ShouldQueue
 
                     $seenPhones[$contact->phone] = true;
 
-                    $providerRef = $simulate
-                        ? 'SIM-' . strtoupper(uniqid())
-                        : 'MSG-' . strtoupper(uniqid());
+                    $providerRef = $this->dispatchSms($contact->phone, $this->messageBody, $simulate);
 
                     $contact->update([
                         'sms_status' => 'sent',
@@ -111,21 +113,7 @@ class SendSmsBatchJob implements ShouldQueue
                 $campaign->increment('total_failed', $failedCount);
             }
 
-            $freshCampaign = $campaign->fresh();
-            if ($freshCampaign) {
-                event(new SmsCampaignProgressUpdated(
-                    campaignId: $freshCampaign->id,
-                    totalExtracted: (int) $freshCampaign->total_extracted,
-                    totalEligible: (int) $freshCampaign->total_eligible,
-                    totalExcluded: (int) $freshCampaign->total_excluded,
-                    totalSent: (int) $freshCampaign->total_sent,
-                    totalFailed: (int) $freshCampaign->total_failed,
-                    status: (string) $freshCampaign->status,
-                    contactPhone: $lastProcessedContact?->phone,
-                    smsStatus: $lastProcessedContact?->sms_status,
-                    errorMessage: $lastProcessedContact?->error_message,
-                ));
-            }
+            $this->broadcastProgress($campaign->fresh(), $lastProcessedContact);
         } catch (\Throwable $e) {
             Log::error('SendSmsBatchJob failed unexpectedly', [
                 'campaign_id' => $this->campaignId,
@@ -145,23 +133,89 @@ class SendSmsBatchJob implements ShouldQueue
                 $campaign->increment('total_failed', $remaining->count());
             }
 
-            $freshCampaign = $campaign->fresh();
-            if ($freshCampaign) {
-                event(new SmsCampaignProgressUpdated(
-                    campaignId: $freshCampaign->id,
-                    totalExtracted: (int) $freshCampaign->total_extracted,
-                    totalEligible: (int) $freshCampaign->total_eligible,
-                    totalExcluded: (int) $freshCampaign->total_excluded,
-                    totalSent: (int) $freshCampaign->total_sent,
-                    totalFailed: (int) $freshCampaign->total_failed,
-                    status: (string) $freshCampaign->status,
-                    contactPhone: $remaining->first()?->phone,
-                    smsStatus: 'failed',
-                    errorMessage: $e->getMessage(),
-                ));
-            }
+            $this->broadcastProgress($campaign->fresh(), $remaining->first(), 'failed', $e->getMessage());
 
             throw $e;
         }
+    }
+
+    private function dispatchSms(string $phone, string $messageBody, bool $simulate): string
+    {
+        if ($simulate) {
+            return 'SIM-' . strtoupper(uniqid());
+        }
+
+        $internationalPhone = preg_match('/^0([17]\d{8})$/', $phone, $m)
+            ? '+254' . $m[1]
+            : $phone;
+
+        $driver = config('services.sms_gateway.driver', 'log');
+
+        if ($driver === 'africastalking') {
+            $username = config('services.sms_gateway.username');
+            $apiKey = config('services.sms_gateway.api_key');
+            $from = config('services.sms_gateway.sender_id');
+
+            $payload = [
+                'username' => $username,
+                'to' => $internationalPhone,
+                'message' => $messageBody,
+            ];
+            if (!blank($from)) {
+                $payload['from'] = $from;
+            }
+
+            $response = Http::asForm()
+                ->withHeaders([
+                    'apiKey' => (string) $apiKey,
+                    'Accept' => 'application/json',
+                ])
+                ->timeout(15)
+                ->post('https://api.africastalking.com/version1/messaging', $payload);
+
+            if (!$response->successful()) {
+                throw new \RuntimeException('SMS gateway HTTP error: ' . $response->status());
+            }
+
+            $recipient = data_get($response->json(), 'SMSMessageData.Recipients.0');
+            $status = strtoupper((string) data_get($recipient, 'status', ''));
+
+            if (!in_array($status, ['SUCCESS', 'SENT', 'QUEUED'], true)) {
+                throw new \RuntimeException('SMS gateway rejected message: ' . ($status ?: 'UNKNOWN'));
+            }
+
+            return (string) (data_get($recipient, 'messageId') ?: ('AT-' . strtoupper(uniqid())));
+        }
+
+        Log::info('Live SMS driver fallback logged message', [
+            'phone' => $internationalPhone,
+            'driver' => $driver,
+        ]);
+
+        return 'LIVE-' . strtoupper(uniqid());
+    }
+
+    private function broadcastProgress(
+        ?SmsCampaign $campaign,
+        ?MasterlistContact $contact = null,
+        ?string $overrideStatus = null,
+        ?string $overrideError = null
+    ): void {
+        if (!$campaign) {
+            return;
+        }
+
+        event(new SmsCampaignProgressUpdated(
+            campaignId: $campaign->id,
+            totalExtracted: (int) $campaign->total_extracted,
+            totalEligible: (int) $campaign->total_eligible,
+            totalExcluded: (int) $campaign->total_excluded,
+            totalSent: (int) $campaign->total_sent,
+            totalFailed: (int) $campaign->total_failed,
+            status: (string) $campaign->status,
+            contactPhone: $contact?->phone,
+            smsStatus: $overrideStatus ?? $contact?->sms_status,
+            errorMessage: $overrideError ?? $contact?->error_message,
+        ));
     }
 }
