@@ -36,13 +36,13 @@
         }
     </script>
 
-    <!-- Global Authenticated User Context for Vue / PWA (Auth Directives Removed) -->
+    <!-- Global Dynamic User Context for Vue / PWA -->
     <script>
         window.LaravelUser = {
-            id: "{{ Auth::id() ?? 1 }}",
-            name: "{{ Auth::user()?->name ?? 'System Administrator' }}",
-            role: "{{ Auth::user()?->role ?? 'superadmin' }}",
-            station_id: "{{ Auth::user()?->station_id ?? 1 }}"
+            id: "{{ session('user_id', '') }}",
+            name: "{{ session('user_name', '') }}",
+            role: "{{ session('user_role', '') }}",
+            station_id: "{{ session('station_id', '') }}"
         };
     </script>
 
@@ -52,6 +52,8 @@
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
         ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
     </style>
+
+    @stack('styles')
 </head>
 <body class="bg-slate-50 font-sans text-slate-800 antialiased min-h-screen flex flex-col">
 
@@ -69,8 +71,10 @@
                     </div>
                     <div>
                         <div class="flex items-center gap-2">
-                            <a href="{{ route('admin.dashboard') }}" class="font-bold tracking-tight text-white text-base hover:text-hub-300 transition">pickuphub.xyz</a>
-                            <span class="hidden sm:inline-block bg-slate-800 text-slate-300 text-[11px] px-2 py-0.5 rounded border border-slate-700 font-medium">Nakuru Hub #04</span>
+                            {{-- <a href="{{ route('admin.dashboard') }}" class="font-bold tracking-tight text-white text-base hover:text-hub-300 transition">pickuphub.xyz</a> --}}
+                            @if(session('station_name'))
+                                <span class="hidden sm:inline-block bg-slate-800 text-slate-300 text-[11px] px-2 py-0.5 rounded border border-slate-700 font-medium">{{ session('station_name') }}</span>
+                            @endif
                         </div>
                         <p class="text-[11px] text-slate-400">Dispatch & Master Manifest Engine</p>
                     </div>
@@ -79,32 +83,31 @@
                 <!-- Navigation Links & User Profile Actions -->
                 <div class="flex items-center space-x-6">
                     <nav class="hidden md:flex items-center space-x-4 text-xs font-medium text-slate-300">
-                        <a href="{{ route('admin.stations.index') }}" class="hover:text-white transition">View Stations</a>
-                        <a href="{{ route('admin.dashboard') }}" class="hover:text-white transition">Admin Dashboard</a>
+                        @unless(request()->routeIs('dashboard.index'))
+                            <a href="{{ route('admin.stations.index') }}" class="hover:text-white transition">View Stations</a>
+                        @endunless
+
+                        @if(request()->routeIs('admin.dashboard'))
+                            <a href="{{ route('admin.dashboard') }}" class="hover:text-white transition">Admin Dashboard</a>
+                        @endif
+
                         <a href="/app/" class="hover:text-white transition">Scanner PWA</a>
                     </nav>
 
+                    @if(session('user_email'))
                     <div class="flex items-center space-x-3 border-l border-slate-700 pl-4">
                         <div class="text-right hidden sm:block">
                             <div class="text-xs font-medium text-slate-200">
-                                {{ auth()->user()?->email ?? 'admin@pickuphub.xyz' }}
+                                {{ session('user_email') }}
                             </div>
                             <div class="flex items-center justify-end gap-1.5 mt-0.5">
                                 <span class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-hub-500/20 text-hub-300 border border-hub-500/30 uppercase tracking-wider">
-                                    {{ auth()->user()?->role ?? 'superadmin' }}
+                                    {{ session('user_role') }}
                                 </span>
                             </div>
                         </div>
-
-                        @if(Route::has('logout'))
-                        <form action="{{ route('logout') }}" method="POST" class="inline">
-                            @csrf
-                            <button type="submit" class="p-2 rounded-lg bg-slate-800 hover:bg-red-900/40 text-slate-300 hover:text-red-400 border border-slate-700 transition" title="Sign Out">
-                                <i class="fa-solid fa-power-off text-sm"></i>
-                            </button>
-                        </form>
-                        @endif
                     </div>
+                    @endif
                 </div>
 
             </div>
@@ -134,5 +137,6 @@
         </main>
     </div>
 
+    @stack('scripts')
 </body>
 </html>
