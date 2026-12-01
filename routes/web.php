@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\Api\SmsCampaignApiController;
 use App\Http\Controllers\LinehaulDispatchController;
 use App\Http\Controllers\Auth\PasswordlessAuthController;
 use App\Http\Controllers\IncomingPackageController;
@@ -102,9 +103,33 @@ Route::prefix('admin')->group(function () {
     Route::post('/incoming', [IncomingPackageController::class, 'store'])->name('admin.incoming.store');
 });
 
+Route::get('/sms-console', [SmsConsoleController::class, 'index'])->name('sms.console');
+
+Route::prefix('sms-console/api')->name('sms.console.api.')->group(function () {
+    // Message templates CRUD
+    Route::get('/templates', [SmsCampaignApiController::class, 'templates'])->name('templates.index');
+    Route::post('/templates', [SmsCampaignApiController::class, 'storeTemplate'])->name('templates.store');
+    Route::match(['put', 'patch'], '/templates/{template}', [SmsCampaignApiController::class, 'updateTemplate'])->name('templates.update');
+    Route::delete('/templates/{template}', [SmsCampaignApiController::class, 'destroyTemplate'])->name('templates.destroy');
+
+    // Campaigns CRUD
+    Route::get('/campaigns', [SmsCampaignApiController::class, 'index'])->name('campaigns.index');
+    Route::post('/campaigns', [SmsCampaignApiController::class, 'store'])->name('campaigns.store');
+    Route::get('/campaigns/{campaign}', [SmsCampaignApiController::class, 'show'])->name('campaigns.show');
+    Route::match(['put', 'patch'], '/campaigns/{campaign}', [SmsCampaignApiController::class, 'update'])->name('campaigns.update');
+    Route::delete('/campaigns/{campaign}', [SmsCampaignApiController::class, 'destroy'])->name('campaigns.destroy');
+
+    // Masterlist upload/reset, batch dispatch, audit & contacts
+    Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist'])->name('campaigns.masterlist');
+    Route::post('/campaigns/{campaign}/send', [SmsCampaignApiController::class, 'sendBatches'])->name('campaigns.send');
+    Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit'])->name('campaigns.audit');
+    Route::get('/campaigns/{campaign}/contacts', [SmsCampaignApiController::class, 'contacts'])->name('campaigns.contacts');
+    Route::delete('/campaigns/{campaign}/contacts/{contact}', [SmsCampaignApiController::class, 'destroyContact'])->name('campaigns.contacts.destroy');
+    Route::post('/campaigns/{campaign}/reset', [SmsCampaignApiController::class, 'resetMasterlist'])->name('campaigns.reset');
+    Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist'])->name('campaigns.masterlist');
+});
+
 // 3. SPA PWA CATCH-ALL ROUTE (Must be at the very bottom)
 Route::get('/app/{any?}', function () {
     return view('dashboard.index'); 
 })->where('any', '.*')->name('app.main');
-
-Route::get('/sms-console', [SmsConsoleController::class, 'index'])->name('sms.console');
