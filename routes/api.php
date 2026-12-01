@@ -100,3 +100,6 @@ Route::prefix('sms')->group(function () {
     Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit']);
     Route::get('/campaigns/{campaign}/contacts', [SmsCampaignApiController::class, 'contacts']);
 });
+
+Route::post('/sms/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed']);
+Route::post('/sms/webhooks/dlr', [SmsCampaignApiController::class, 'deliveryReportWebhook']);
