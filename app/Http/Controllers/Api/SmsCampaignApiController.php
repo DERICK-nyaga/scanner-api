@@ -11,6 +11,7 @@ use App\Services\MasterlistProcessorService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -138,9 +139,6 @@ class SmsCampaignApiController extends Controller
         }
     }
 
-    /**
-     * Default / Custom Message Template CRUD
-     */
     public function templates(): JsonResponse
     {
         $templates = SmsMessageTemplate::orderByDesc('is_default')->orderBy('name')->get();
@@ -252,9 +250,6 @@ class SmsCampaignApiController extends Controller
         }
     }
 
-    /**
-     * Clear the current campaign masterlist and reset counters.
-     */
     public function resetMasterlist(SmsCampaign $campaign): JsonResponse
     {
         try {
@@ -278,9 +273,6 @@ class SmsCampaignApiController extends Controller
         }
     }
 
-    /**
-     * Extract, clean, filter, and save contacts without automatically wiping existing rows.
-     */
     public function uploadMasterlist(Request $request, SmsCampaign $campaign): JsonResponse
     {
         $request->validate([
@@ -306,14 +298,6 @@ class SmsCampaignApiController extends Controller
             ]);
 
             $summary = $this->processor->importContacts($campaign, $request->file('masterlist_file'));
-
-            // Keep cumulative active counts across multiple masterlist uploads without wiping prior uploads
-            $activeContacts = $campaign->contacts()->where('is_archived', false);
-            $campaign->update([
-                'total_extracted' => (clone $activeContacts)->count(),
-                'total_eligible' => (clone $activeContacts)->where('eligibility_status', 'eligible')->count(),
-                'total_excluded' => (clone $activeContacts)->where('eligibility_status', '!=', 'eligible')->count(),
-            ]);
 
             return response()->json([
                 'message' => 'Contacts extracted and saved to masterlist.',
@@ -344,12 +328,22 @@ class SmsCampaignApiController extends Controller
         }
     }
 
-    /**
-     * Trigger sending messages in batches strictly for eligible contacts,
-     * ensuring only one contact per phone number is queued.
-     */
     public function sendBatches(Request $request, SmsCampaign $campaign): JsonResponse
     {
+        return $this->dispatchForStatuses($request, $campaign, ['pending', 'failed'], 'send');
+    }
+
+    public function retryFailed(Request $request, SmsCampaign $campaign): JsonResponse
+    {
+        return $this->dispatchForStatuses($request, $campaign, ['failed'], 'retry');
+    }
+
+    private function dispatchForStatuses(
+        Request $request,
+        SmsCampaign $campaign,
+        array $allowedStatuses,
+        string $mode
+    ): JsonResponse {
         $request->validate([
             'message' => ['nullable', 'string', 'max:1000'],
             'batch_size' => ['nullable', 'integer', 'min:1', 'max:500'],
@@ -361,6 +355,7 @@ class SmsCampaignApiController extends Controller
         if (blank($messageBody)) {
             Log::warning('Batch dispatch blocked: missing message body', [
                 'campaign_id' => $campaign->id,
+                'mode' => $mode,
             ]);
 
             return response()->json([
@@ -368,88 +363,109 @@ class SmsCampaignApiController extends Controller
             ], 422);
         }
 
-        if ($request->filled('message')) {
-            $campaign->update(['default_message' => $messageBody]);
-        }
+        $lock = Cache::lock("sms-dispatch:{$campaign->id}", 10);
 
-        if ($request->filled('batch_size')) {
-            $campaign->update(['batch_size' => $batchSize]);
-        }
-
-        $eligibleContacts = $campaign->contacts()
-            ->where('is_archived', false)
-            ->where('eligibility_status', 'eligible')
-            ->whereIn('sms_status', ['pending', 'failed'])
-            ->whereNotNull('phone')
-            ->orderBy('id')
-            ->get(['id', 'phone']);
-
-        $uniqueByPhone = [];
-        $duplicateContactIds = [];
-
-        foreach ($eligibleContacts as $contact) {
-            if (!isset($uniqueByPhone[$contact->phone])) {
-                $uniqueByPhone[$contact->phone] = $contact->id;
-            } else {
-                $duplicateContactIds[] = $contact->id;
-            }
-        }
-
-        if (!empty($duplicateContactIds)) {
-            MasterlistContact::whereIn('id', $duplicateContactIds)->update([
-                'eligibility_status' => 'duplicate',
-                'exclusion_reason' => 'Duplicate contact number',
-                'sms_status' => 'skipped',
-            ]);
-        }
-
-        $eligibleContactIds = array_values($uniqueByPhone);
-
-        if (empty($eligibleContactIds)) {
-            Log::warning('Batch dispatch conflict: no pending/failed eligible contacts', [
-                'campaign_id' => $campaign->id,
-                'campaign_status' => $campaign->status,
-            ]);
-
+        if (!$lock->get()) {
             return response()->json([
-                'message' => 'No pending eligible contacts found to send.',
-                'audit' => $this->buildAuditReport($campaign),
-            ], 409);
+                'message' => 'A batch dispatch is already starting for this campaign. Please wait a moment.',
+            ], 429);
         }
 
         try {
+            if ($request->filled('message')) {
+                $campaign->update(['default_message' => $messageBody]);
+            }
+
+            if ($request->filled('batch_size')) {
+                $campaign->update(['batch_size' => $batchSize]);
+            }
+
+            $eligibleContacts = $campaign->contacts()
+                ->where('is_archived', false)
+                ->where('eligibility_status', 'eligible')
+                ->whereIn('sms_status', $allowedStatuses)
+                ->whereNotNull('phone')
+                ->orderBy('id')
+                ->get(['id', 'phone']);
+
+            $uniqueByPhone = [];
+            $duplicateContactIds = [];
+
+            foreach ($eligibleContacts as $contact) {
+                if (!isset($uniqueByPhone[$contact->phone])) {
+                    $uniqueByPhone[$contact->phone] = $contact->id;
+                } else {
+                    $duplicateContactIds[] = $contact->id;
+                }
+            }
+
+            if (!empty($duplicateContactIds)) {
+                MasterlistContact::whereIn('id', $duplicateContactIds)->update([
+                    'eligibility_status' => 'duplicate',
+                    'exclusion_reason' => 'Duplicate contact number',
+                    'sms_status' => 'skipped',
+                ]);
+            }
+
+            $eligibleContactIds = array_values($uniqueByPhone);
+
+            if (empty($eligibleContactIds)) {
+                Log::warning('Batch dispatch conflict: no matching eligible contacts', [
+                    'campaign_id' => $campaign->id,
+                    'campaign_status' => $campaign->status,
+                    'mode' => $mode,
+                ]);
+
+                return response()->json([
+                    'message' => $mode === 'retry'
+                        ? 'No failed eligible contacts found to retry.'
+                        : 'No pending eligible contacts found to send.',
+                    'audit' => $this->buildAuditReport($campaign),
+                ], 409);
+            }
+
             $chunks = array_chunk($eligibleContactIds, $batchSize);
             $jobs = [];
 
             foreach ($chunks as $chunk) {
-                MasterlistContact::whereIn('id', $chunk)->update(['sms_status' => 'queued']);
+                MasterlistContact::whereIn('id', $chunk)->update([
+                    'sms_status' => 'queued',
+                    'error_message' => null,
+                ]);
                 $jobs[] = new SendSmsBatchJob($campaign->id, $chunk, $messageBody);
             }
 
             $campaignId = $campaign->id;
 
             $batch = Bus::batch($jobs)
-                ->name("SMS Campaign #{$campaignId}")
+                ->name("SMS Campaign #{$campaignId} ({$mode})")
                 ->finally(function () use ($campaignId) {
                     $camp = SmsCampaign::find($campaignId);
-                    if ($camp) {
-                        // Archive only contacts that were actually sent
-                        $camp->contacts()
-                            ->where('is_archived', false)
-                            ->where('sms_status', 'sent')
-                            ->update([
-                                'is_archived' => true,
-                                'archived_at' => now(),
-                            ]);
-
-                        $activeContacts = $camp->contacts()->where('is_archived', false);
-                        $camp->update([
-                            'status' => 'completed',
-                            'total_extracted' => (clone $activeContacts)->count(),
-                            'total_eligible' => (clone $activeContacts)->where('eligibility_status', 'eligible')->count(),
-                            'total_excluded' => (clone $activeContacts)->where('eligibility_status', '!=', 'eligible')->count(),
-                        ]);
+                    if (!$camp) {
+                        return;
                     }
+
+                    // Archive only contacts that were actually sent
+                    $camp->contacts()
+                        ->where('is_archived', false)
+                        ->where('sms_status', 'sent')
+                        ->update([
+                            'is_archived' => true,
+                            'archived_at' => now(),
+                        ]);
+
+                    $activeContacts = $camp->contacts()->where('is_archived', false);
+                    $remainingFailed = (clone $activeContacts)
+                        ->where('eligibility_status', 'eligible')
+                        ->where('sms_status', 'failed')
+                        ->count();
+
+                    $camp->update([
+                        'status' => $remainingFailed > 0 ? 'completed_with_errors' : 'completed',
+                        'total_extracted' => (clone $activeContacts)->count(),
+                        'total_eligible' => (clone $activeContacts)->where('eligibility_status', 'eligible')->count(),
+                        'total_excluded' => (clone $activeContacts)->where('eligibility_status', '!=', 'eligible')->count(),
+                    ]);
                 })
                 ->dispatch();
 
@@ -459,7 +475,9 @@ class SmsCampaignApiController extends Controller
             ]);
 
             return response()->json([
-                'message' => 'Batch SMS jobs queued for eligible contacts.',
+                'message' => $mode === 'retry'
+                    ? 'Failed eligible contacts re-queued in batches.'
+                    : 'Batch SMS jobs queued for eligible contacts.',
                 'batch_id' => $batch->id,
                 'total_batches' => count($chunks),
                 'batch_size' => $batchSize,
@@ -469,7 +487,7 @@ class SmsCampaignApiController extends Controller
         } catch (\Throwable $e) {
             Log::error('Failed to dispatch SMS batch jobs', [
                 'campaign_id' => $campaign->id,
-                'eligible_count' => count($eligibleContactIds),
+                'mode' => $mode,
                 'batch_size' => $batchSize,
                 'error' => $e->getMessage(),
                 'exception' => get_class($e),
@@ -478,12 +496,49 @@ class SmsCampaignApiController extends Controller
             return response()->json([
                 'message' => 'Failed to dispatch SMS batches: ' . $e->getMessage(),
             ], 500);
+        } finally {
+            optional($lock)->release();
         }
     }
 
     /**
-     * Verify whether all eligible numbers in the masterlist have been sent.
+     * Delivery report (DLR) webhook endpoint for SMS gateway callbacks.
      */
+    public function deliveryReportWebhook(Request $request): JsonResponse
+    {
+        $secret = config('services.sms_gateway.webhook_secret');
+        if (!blank($secret) && $request->header('X-SMS-Webhook-Secret') !== $secret) {
+            return response()->json(['message' => 'Unauthorized webhook request.'], 401);
+        }
+
+        $messageId = (string) ($request->input('id') ?? $request->input('messageId') ?? '');
+        $statusRaw = strtoupper((string) ($request->input('status') ?? ''));
+        $failureReason = (string) ($request->input('failureReason') ?? $request->input('error') ?? '');
+
+        if (blank($messageId)) {
+            return response()->json(['message' => 'Missing message identifier.'], 422);
+        }
+
+        $contact = MasterlistContact::where('provider_message_id', $messageId)->first();
+        if (!$contact) {
+            return response()->json(['message' => 'Contact not found for message ID.'], 404);
+        }
+
+        if (in_array($statusRaw, ['FAILED', 'REJECTED', 'UNDELIVERED', 'EXPIRED'], true)) {
+            $contact->update([
+                'sms_status' => 'failed',
+                'error_message' => $failureReason !== '' ? $failureReason : "Gateway DLR: {$statusRaw}",
+            ]);
+        } elseif (in_array($statusRaw, ['DELIVERED', 'SENT', 'SUCCESS'], true)) {
+            $contact->update([
+                'sms_status' => 'sent',
+                'error_message' => null,
+            ]);
+        }
+
+        return response()->json(['message' => 'DLR processed.']);
+    }
+
     public function audit(SmsCampaign $campaign): JsonResponse
     {
         return response()->json($this->buildAuditReport($campaign));
@@ -495,12 +550,25 @@ class SmsCampaignApiController extends Controller
             ->where('is_archived', false)
             ->latest('id');
 
+        if ($request->filled('upload_batch_id')) {
+            $query->where('upload_batch_id', $request->string('upload_batch_id'));
+        }
+
         if ($request->filled('eligibility_status')) {
             $query->where('eligibility_status', $request->string('eligibility_status'));
         }
 
         if ($request->filled('sms_status')) {
             $query->where('sms_status', $request->string('sms_status'));
+        }
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->string('search'));
+            $query->where(function ($sub) use ($search) {
+                $sub->where('phone', 'like', "%{$search}%")
+                    ->orWhere('raw_phone', 'like', "%{$search}%")
+                    ->orWhere('customer_name', 'like', "%{$search}%");
+            });
         }
 
         return response()->json($query->paginate(50));
