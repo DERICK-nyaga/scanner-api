@@ -47,6 +47,24 @@ try { savedMaster = JSON.parse(localStorage.getItem(MASTER_KEY)) || [] } catch {
 let savedSettings = { disableManual: false }
 try { savedSettings = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || { disableManual: false } } catch {}
 
+function getCsrfToken() {
+  return document.querySelector('meta[name="csrf-token"]')?.content || ''
+}
+
+function isStandaloneDisplayMode() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
+}
+
+function getTelemetryHeaders(extra = {}) {
+  const csrf = getCsrfToken()
+  return {
+    'Accept': 'application/json',
+    'X-App-Display-Mode': isStandaloneDisplayMode() ? 'standalone' : 'browser',
+    ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+    ...extra,
+  }
+}
+
 createApp({
   setup() {
     const rows = ref([])
@@ -62,23 +80,104 @@ createApp({
     const masterInputText = ref('')
     const isOnline = ref(navigator.onLine)
     const isSyncing = ref(false)
+    const isReporting = ref(false)
+    const dashboardUrl = window.dashboardUrl || '/dashboard'
     let scanner = null
     let lastCode = '', lastTime = 0
     let pollInterval = null
+
+    // Hardware Barcode Scanner Buffers (USB / Bluetooth HID)
+    let barcodeBuffer = ''
+    let barcodeTimeout = null
+
+    async function notifyPwaInstall(extra = {}) {
+      const standalone = isStandaloneDisplayMode()
+      try {
+        await fetch('/api/telemetry/pwa-installed', {
+          method: 'POST',
+          headers: getTelemetryHeaders({
+            'Content-Type': 'application/json',
+            'X-App-Display-Mode': 'standalone',
+          }),
+          body: JSON.stringify({
+            platform: navigator.platform || '',
+            display_mode: standalone ? 'standalone' : 'browser',
+            ...extra,
+          }),
+        })
+      } catch (_) {}
+    }
+
+    async function recordStationSwitchTelemetry(stationId) {
+      if (!navigator.onLine || !stationId) return
+      const assignedId = window.userAssignedStationId || null
+      const isDifferent = assignedId && String(stationId) !== String(assignedId)
+
+      try {
+        await fetch('/api/station/switch', {
+          method: 'POST',
+          headers: getTelemetryHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            station_id: Number(stationId) || stationId,
+            event_type: isDifferent ? 'different_station_selected' : 'station_switched',
+            action_summary: isDifferent
+              ? 'Selected station different from assigned station'
+              : 'Switched active station',
+          }),
+        })
+      } catch (_) {}
+    }
+
+    window.addEventListener('appinstalled', () => {
+      notifyPwaInstall({ event: 'appinstalled' })
+    })
 
     window.addEventListener('online', () => {
       isOnline.value = true
       setStatus('Connection re-established. Flushing offline queue...', 'success')
       flushOutbox()
+      if (isStandaloneDisplayMode()) {
+        notifyPwaInstall({ event: 'online_standalone' })
+      }
     })
     window.addEventListener('offline', () => {
       isOnline.value = false
       setStatus('Network offline. Scans will be saved locally and synced when online.', 'error')
     })
 
+    // Handle Hardware Barcode Gun Key Streams
+    function handleGlobalBarcodeScan(e) {
+      if (mode.value === 'camera' || ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+        return
+      }
+
+      if (e.key === 'Enter') {
+        const codeToProcess = barcodeBuffer.trim()
+        if (codeToProcess) {
+          const success = addRow(codeToProcess, 'scanned')
+          if (success) {
+            sessionCount.value++
+            lastScan.value = codeToProcess
+            navigator.vibrate && navigator.vibrate(60)
+          }
+        }
+        barcodeBuffer = ''
+        clearTimeout(barcodeTimeout)
+        return
+      }
+
+      if (e.key.length === 1) {
+        barcodeBuffer += e.key
+        clearTimeout(barcodeTimeout)
+        barcodeTimeout = setTimeout(() => {
+          barcodeBuffer = ''
+        }, 120) // Fast character sequence window typical of scanner guns
+      }
+    }
+
     async function fetchStations() {
       try {
-        const res = await fetch('/api/admin/stations')
+        const res = await fetch('/api/admin/stations', { headers: getTelemetryHeaders() })
         if (res.ok) {
           const data = await res.json()
           stationsList.value = data
@@ -109,10 +208,10 @@ createApp({
     async function fetchServerScans() {
       if (!currentStationId.value) return
       try {
-        const stationRes = await fetch(`/api/admin/stations/${currentStationId.value}/details`).catch(() => null)
+        const stationRes = await fetch(`/api/admin/stations/${currentStationId.value}/details`, { headers: getTelemetryHeaders() }).catch(() => null)
         if (stationRes && stationRes.ok) {
           const stationData = await stationRes.json()
-          
+
           if (stationData.station && typeof stationData.station.disable_manual !== 'undefined') {
             settings.value.disableManual = Boolean(stationData.station.disable_manual)
           }
@@ -125,11 +224,11 @@ createApp({
           try { localStorage.setItem(MASTER_KEY, JSON.stringify(activeMaster)) } catch {}
         }
 
-        const res = await fetch(`/api/scans?station_id=${currentStationId.value}`)
+        const res = await fetch(`/api/scans?station_id=${currentStationId.value}`, { headers: getTelemetryHeaders() })
         if (res.ok) {
           const data = await res.json()
           const scanItems = Array.isArray(data) ? data : (data.data || [])
-          
+
           if (scanItems.length === 0) {
             rows.value = []
             clearStationOutbox()
@@ -188,7 +287,7 @@ createApp({
       try {
         const res = await fetch('/api/scans/bulk', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          headers: getTelemetryHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             station_id: currentStationId.value,
             scans: pending.map(r => ({
@@ -218,7 +317,11 @@ createApp({
     }
 
     onMounted(() => {
+      if (isStandaloneDisplayMode()) {
+        notifyPwaInstall({ event: 'standalone_launch' })
+      }
       fetchStations()
+      window.addEventListener('keydown', handleGlobalBarcodeScan)
       pollInterval = setInterval(() => {
         if (currentStationId.value) {
           fetchServerScans()
@@ -229,18 +332,19 @@ createApp({
 
     onUnmounted(() => {
       if (pollInterval) clearInterval(pollInterval)
+      window.removeEventListener('keydown', handleGlobalBarcodeScan)
     })
 
     async function loadStationDetails(id) {
       try {
-        const res = await fetch(`/api/admin/stations/${id}/details`)
+        const res = await fetch(`/api/admin/stations/${id}/details`, { headers: getTelemetryHeaders() })
         if (res.ok) {
           const data = await res.json()
           const freshMaster = (data.master_list || []).map(m => {
             const initialAging = Number(m.aging || 0)
             return { ...m, arrival_date: m.arrival_date || new Date(Date.now() - initialAging * 86400000).toISOString() }
           })
-          
+
           masterList.value = freshMaster
           try { localStorage.setItem(MASTER_KEY, JSON.stringify(freshMaster)) } catch {}
 
@@ -261,10 +365,11 @@ createApp({
       masterList.value = []
       try { localStorage.removeItem(MASTER_KEY) } catch {}
 
+      await recordStationSwitchTelemetry(id)
       await loadStationDetails(id)
       await fetchServerScans()
       flushOutbox()
-      setStatus(`Switched to station context successfully.`, 'success')
+      setStatus('Switched to station context successfully.', 'success')
     }
 
     watch(masterList, () => {
@@ -315,7 +420,7 @@ createApp({
       const combinedMap = new Map()
       rows.value.forEach(r => combinedMap.set(r.code, r))
       localPending.forEach(r => combinedMap.set(r.code, { ...r, matchStatus: 'untracked' }))
-      
+
       const list = Array.from(combinedMap.values()).map(r => {
         const cleanCode = String(r.code || '').trim().toUpperCase()
         let matchStatus = r.matchStatus || 'untracked'
@@ -352,7 +457,7 @@ createApp({
           let expiryStatus = 'normal'
           if (liveAging >= 8 && liveAging <= 9) expiryStatus = 'urgent-red'
           else if (liveAging >= 10) expiryStatus = 'expired-return'
-          
+
           list.push({
             id: 'sys-' + mCode,
             code: mCode,
@@ -369,6 +474,69 @@ createApp({
       }
       return list
     })
+
+    async function sendDiscrepancyReport() {
+      if (!currentStationId.value) {
+        setStatus('Please select a station before dispatching reports.', 'error')
+        playAudioSignal('error')
+        return
+      }
+
+      const missing = unifiedRows.value.filter(r => r.matchStatus === 'missing').map(r => r.code)
+      const unexpected = unifiedRows.value.filter(r => r.matchStatus === 'unexpected').map(r => r.code)
+
+      if (missing.length === 0 && unexpected.length === 0) {
+        setStatus('Manifest reconciliation complete. No missing or unexpected items to report!', 'success')
+        playAudioSignal('success')
+        return
+      }
+
+      isReporting.value = true
+      setStatus('Dispatched discrepancy report compiling...', 'success')
+
+      try {
+        const res = await fetch(`/api/admin/stations/${currentStationId.value}/discrepancy-report`, {
+          method: 'POST',
+          headers: getTelemetryHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            station_id: currentStationId.value,
+            missing_items: missing,
+            unexpected_items: unexpected,
+            total_scanned: unifiedRows.value.filter(r => r.source === 'physical').length,
+            timestamp: now()
+          })
+        })
+
+        if (res.ok) {
+          setStatus(`Report sent successfully! (${missing.length} missing, ${unexpected.length} unexpected)`, 'success')
+          playAudioSignal('success')
+        } else {
+          throw new Error('Server returned error status.')
+        }
+      } catch (e) {
+        console.warn('API route unavailable, generating fallback mailto/SMS dispatch...', e)
+        const currentStationObj = stationsList.value.find(s => String(s.id) === String(currentStationId.value))
+        const stationName = currentStationObj ? currentStationObj.unique_identifier : `Station #${currentStationId.value}`
+
+        const reportBody = `DISCREPANCY REPORT: ${stationName}\n` +
+          `Time: ${now()}\n\n` +
+          `MISSING ITEMS (${missing.length}):\n${missing.join(', ') || 'None'}\n\n` +
+          `UNEXPECTED ITEMS (${unexpected.length}):\n${unexpected.join(', ') || 'None'}`
+
+        if (navigator.share) {
+          navigator.share({
+            title: `Discrepancy Report - ${stationName}`,
+            text: reportBody
+          }).catch(() => {})
+        } else {
+          navigator.clipboard.writeText(reportBody)
+          setStatus('Report copied to clipboard & queued for station dispatch!', 'success')
+        }
+        playAudioSignal('success')
+      } finally {
+        isReporting.value = false
+      }
+    }
 
     function addRow(code, method) {
       if (!currentStationId.value) {
@@ -390,7 +558,7 @@ createApp({
       const matchedMaster = masterList.value.find(m => String(m.tracking_number || m).trim().toUpperCase() === trimmed.toUpperCase())
       const csvAging = matchedMaster?.aging ?? 0
       const arrivalAnchor = matchedMaster?.arrival_date || new Date(Date.now() - csvAging * 86400000).toISOString()
-      
+
       const newRow = {
         id: uid(),
         code: trimmed,
@@ -435,18 +603,75 @@ createApp({
       statusMsg.value = { text: '', type: '' }
     }
 
+    // Batch Typing & Logging Function
     function saveTyped() {
       if (settings.value.disableManual) {
         setStatus('Manual typing is currently disabled.', 'error')
         playAudioSignal('error')
         return
       }
-      if (!typed.value.trim()) {
+
+      const rawInput = typed.value.trim()
+      if (!rawInput) {
         playAudioSignal('error')
         return
       }
-      const success = addRow(typed.value, 'typed')
-      if (success) typed.value = ''
+
+      const codes = rawInput
+        .split(/[\n,\s]+/)
+        .map(c => c.trim())
+        .filter(c => c.length > 0)
+
+      if (codes.length === 0) {
+        setStatus('Please enter valid tracking codes.', 'error')
+        playAudioSignal('error')
+        return
+      }
+
+      if (!currentStationId.value) {
+        setStatus('Please select a station from the top dropdown first!', 'error')
+        playAudioSignal('error')
+        return
+      }
+
+      let addedCount = 0
+      let duplicateCount = 0
+      const newRowsBatch = []
+
+      codes.forEach(code => {
+        const trimmed = code.toUpperCase()
+        if (scannedCodesMap.value[trimmed] || newRowsBatch.some(r => r.code === trimmed)) {
+          duplicateCount++
+          return
+        }
+
+        const matchedMaster = masterList.value.find(m => String(m.tracking_number || m).trim().toUpperCase() === trimmed)
+        const csvAging = matchedMaster?.aging ?? 0
+        const arrivalAnchor = matchedMaster?.arrival_date || new Date(Date.now() - csvAging * 86400000).toISOString()
+
+        newRowsBatch.push({
+          id: uid(),
+          code: trimmed,
+          hub: matchedMaster?.hub || 'KE-3PL-Flexcom',
+          aging: csvAging,
+          arrival_date: arrivalAnchor,
+          ts: now(),
+          method: 'typed',
+          matchStatus: matchedMaster ? 'matched' : 'unexpected',
+          note: ''
+        })
+        addedCount++
+      })
+
+      if (addedCount > 0) {
+        syncToServer(newRowsBatch)
+        setStatus(`Successfully logged ${addedCount} item(s)${duplicateCount > 0 ? ` (${duplicateCount} duplicate(s) skipped)` : ''}.`, 'success')
+        playAudioSignal('success')
+        typed.value = ''
+      } else {
+        setStatus('All entered items were already scanned or duplicated.', 'error')
+        playAudioSignal('error')
+      }
     }
 
     function loadMasterListFromText() {
@@ -488,7 +713,14 @@ createApp({
       try {
         await scanner.start(
           { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 250, height: 160 } },
+          {
+            fps: 12,
+            qrbox: (viewfinderWidth, viewfinderHeight) => {
+              const width = Math.min(Math.floor(viewfinderWidth * 0.85), 680)
+              const height = Math.min(Math.floor(viewfinderHeight * 0.78), 210)
+              return { width: Math.max(width, 220), height: Math.max(height, 140) }
+            }
+          },
           onDecoded,
           () => {}
         )
@@ -525,130 +757,269 @@ createApp({
       mode, openMode, closeMode, typed, saveTyped,
       lastScan, sessionCount, statusMsg,
       masterInputText, loadMasterListFromText, clearMasterList,
-      isOnline, isSyncing
+      isOnline, isSyncing, isReporting, dashboardUrl,
+      sendDiscrepancyReport
     }
   },
   template: `
-    <div class="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased pb-12">
-      <header class="bg-teal-700 text-white shadow-md">
-        <div class="max-w-6xl mx-auto px-4 py-3 flex flex-col sm:flex-row justify-between items-center gap-3">
-          <div class="flex items-center gap-2">
-            <h1 class="text-lg font-bold tracking-tight">📦 Station Portal</h1>
-            <span :class="isOnline ? 'bg-emerald-500' : 'bg-amber-500'" class="w-2.5 h-2.5 rounded-full inline-block" :title="isOnline ? 'Online' : 'Offline Mode'"></span>
+    <div class="min-h-screen bg-slate-100/80 text-slate-900 font-sans antialiased pb-16 selection:bg-teal-500 selection:text-white">
+      <!-- Sleek Sticky Gradient Header with Dashboard Route Link -->
+      <header class="sticky top-0 z-30 bg-gradient-to-r from-slate-900 via-teal-900 to-teal-800 text-white shadow-lg border-b border-white/10 backdrop-blur-md">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col md:flex-row justify-between items-center gap-3">
+          <!-- Brand & Dashboard Clickable Link -->
+          <div class="flex items-center gap-3 w-full md:w-auto justify-between md:justify-start">
+            <div class="flex items-center gap-2.5">
+              <a :href="dashboardUrl" class="group flex items-center gap-2.5 focus:outline-none" title="Return to Dashboard">
+                <div class="w-9 h-9 rounded-xl bg-teal-500/20 border border-teal-400/30 flex items-center justify-center shadow-inner group-hover:bg-teal-500/30 transition">
+                  <svg class="w-5 h-5 text-teal-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
+                  </svg>
+                </div>
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-lg bg-hub-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
+                        <i class="fa-solid fa-boxes-packing"></i>
+                    </div>
+                    <div>
+                        <a :href="dashboardUrl" class="group block focus:outline-none" title="Return to Dashboard">
+                            <h1 class="text-base sm:text-lg font-bold tracking-tight leading-none group-hover:text-hub-300 transition">Station Portal</h1>
+                            <span class="text-[11px] text-slate-400">Dispatch & Master Manifest Engine</span>
+                        </a>
+                    </div>
+                </div>
+              </a>
+            </div>
+
+            <!-- Live Network Pill -->
+            <div class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/10 border border-white/10 text-xs font-medium">
+              <span class="relative flex h-2 w-2">
+                <span v-if="isOnline" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span :class="isOnline ? 'bg-emerald-400' : 'bg-amber-400'" class="relative inline-flex rounded-full h-2 w-2"></span>
+              </span>
+              <span class="text-slate-100">{{ isOnline ? (isSyncing ? 'Syncing...' : 'Online') : 'Offline' }}</span>
+            </div>
           </div>
 
-          <div class="w-full sm:w-auto">
-            <select v-model="currentStationId" @change="switchStation(currentStationId)" class="w-full sm:w-64 bg-teal-800 text-white border border-teal-600 rounded-lg px-3 py-1.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-white transition cursor-pointer">
-              <option value="" disabled>Select Station</option>
-              <option v-for="s in stationsList" :value="s.id" :key="s.id">
-                {{ s.unique_identifier }}
-              </option>
-            </select>
+          <!-- Station Selector & Dashboard Nav Button -->
+          <div class="flex items-center gap-2.5 w-full md:w-auto">
+            <a :href="dashboardUrl" class="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/10 px-3.5 py-2 rounded-xl text-xs font-semibold transition">
+              <svg class="w-4 h-4 text-teal-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
+              </svg>
+              Dashboard
+            </a>
+
+            <div class="relative flex-1 md:flex-none">
+              <select v-model="currentStationId" @change="switchStation(currentStationId)" class="w-full md:w-72 appearance-none bg-slate-950/50 hover:bg-slate-950/70 text-white border border-teal-400/30 rounded-xl pl-3.5 pr-9 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-teal-400 transition cursor-pointer shadow-inner">
+                <option value="" disabled class="bg-slate-900 text-slate-400">Select Active Station...</option>
+                <option v-for="s in stationsList" :value="s.id" :key="s.id" class="bg-slate-900 text-white">
+                  {{ s.unique_identifier }}
+                </option>
+              </select>
+              <svg class="w-4 h-4 text-teal-300 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+              </svg>
+            </div>
           </div>
 
-          <div class="flex items-center gap-2">
-            <span class="bg-teal-800/80 text-teal-100 px-3 py-1 rounded-full text-xs font-semibold">Scanned: {{ unifiedRows.filter(r => r.source === 'physical').length }}</span>
-            <span v-if="masterList.length" class="bg-teal-800/80 text-teal-100 px-3 py-1 rounded-full text-xs font-semibold">Expected: {{ masterList.length }}</span>
+          <!-- Telemetry Counters & Discrepancy Button -->
+          <div class="flex items-center gap-2.5 w-full md:w-auto justify-end flex-wrap">
+            <div class="flex items-center gap-1.5 bg-white/10 border border-white/10 px-3 py-1.5 rounded-xl text-xs font-semibold">
+              <span class="text-teal-200">Scanned</span>
+              <span class="bg-teal-500 text-slate-950 font-extrabold px-2 py-0.5 rounded-md">{{ unifiedRows.filter(r => r.source === 'physical').length }}</span>
+            </div>
+            <div v-if="masterList.length" class="flex items-center gap-1.5 bg-white/10 border border-white/10 px-3 py-1.5 rounded-xl text-xs font-semibold">
+              <span class="text-slate-300">Expected</span>
+              <span class="bg-white/20 text-white font-bold px-2 py-0.5 rounded-md">{{ masterList.length }}</span>
+            </div>
+
+            <button @click="sendDiscrepancyReport" :disabled="!currentStationId || isReporting" class="inline-flex items-center gap-1.5 bg-teal-500 hover:bg-teal-400 active:bg-teal-600 disabled:opacity-40 text-slate-950 font-bold px-3.5 py-1.5 rounded-xl text-xs shadow-sm transition cursor-pointer">
+              <svg class="w-3.5 h-3.5 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
+              </svg>
+              <span>{{ isReporting ? 'Sending...' : 'Send Discrepancy Report' }}</span>
+            </button>
           </div>
         </div>
       </header>
 
-      <main class="max-w-6xl mx-auto px-4 mt-6">
-        <div class="grid grid-cols-2 gap-4 mb-6">
-          <button @click="openMode('camera')" :class="mode === 'camera' ? 'border-teal-600 bg-teal-50 ring-2 ring-teal-500/20' : 'border-slate-200 bg-white hover:border-teal-400 hover:bg-slate-50'" class="flex flex-col items-center justify-center p-4 border rounded-xl shadow-sm transition cursor-pointer">
-            <span class="text-2xl mb-1">📷</span>
-            <span class="text-xs font-semibold text-slate-700">Camera</span>
+      <main class="max-w-6xl mx-auto px-4 sm:px-6 mt-6 space-y-6">
+        <!-- Mode Action Cards -->
+        <div class="grid grid-cols-2 gap-4">
+          <button @click="openMode('camera')" :class="mode === 'camera'
+            ? 'border-teal-500 bg-gradient-to-br from-teal-50 to-white ring-4 ring-teal-500/15 shadow-md'
+            : 'border-slate-200/90 bg-white hover:border-teal-400 hover:shadow-md'"
+            class="group relative flex items-center justify-center gap-3.5 p-4 sm:p-5 border rounded-2xl shadow-sm transition-all duration-200 cursor-pointer">
+            <div :class="mode === 'camera' ? 'bg-teal-600 text-white shadow-teal-600/30 shadow-md' : 'bg-teal-50 text-teal-700 group-hover:bg-teal-600 group-hover:text-white'" class="w-11 h-11 rounded-xl flex items-center justify-center transition-colors">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
+              </svg>
+            </div>
+            <div class="text-left">
+              <span class="block text-sm font-bold text-slate-800">Barcode Scanner</span>
+              <span class="block text-xs text-slate-500">{{ mode === 'camera' ? 'Active & Scanning' : 'Launch wide camera' }}</span>
+            </div>
           </button>
-          
+
           <button @click="openMode('keyboard')" :class="[
-            mode === 'keyboard' ? 'border-teal-600 bg-teal-50 ring-2 ring-teal-500/20' : 'border-slate-200 bg-white hover:border-teal-400 hover:bg-slate-50',
-            settings.disableManual ? 'opacity-40 cursor-not-allowed bg-slate-100' : ''
-          ]" class="flex flex-col items-center justify-center p-4 border rounded-xl shadow-sm transition cursor-pointer">
-            <span class="text-2xl mb-1">⌨️</span>
-            <span class="text-xs font-semibold text-slate-700">Manual</span>
+            mode === 'keyboard'
+              ? 'border-teal-500 bg-gradient-to-br from-teal-50 to-white ring-4 ring-teal-500/15 shadow-md'
+              : 'border-slate-200/90 bg-white hover:border-teal-400 hover:shadow-md',
+            settings.disableManual ? 'opacity-45 cursor-not-allowed bg-slate-100 hover:border-slate-200 hover:shadow-sm' : ''
+          ]" class="group relative flex items-center justify-center gap-3.5 p-4 sm:p-5 border rounded-2xl shadow-sm transition-all duration-200 cursor-pointer">
+            <div :class="mode === 'keyboard' ? 'bg-teal-600 text-white shadow-teal-600/30 shadow-md' : 'bg-slate-100 text-slate-700 group-hover:bg-teal-600 group-hover:text-white'" class="w-11 h-11 rounded-xl flex items-center justify-center transition-colors">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+              </svg>
+            </div>
+            <div class="text-left">
+              <span class="block text-sm font-bold text-slate-800">Manual Entry</span>
+              <span class="block text-xs text-slate-500">{{ settings.disableManual ? 'Locked by admin' : 'Batch type or paste IDs' }}</span>
+            </div>
           </button>
         </div>
 
-        <div v-if="statusMsg.text" :class="statusMsg.type === 'error' ? 'bg-red-50 text-red-800 border-red-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'" class="p-3 mb-6 border rounded-lg text-sm font-medium shadow-sm transition">
-          {{ statusMsg.text }}
+        <!-- Toast Alert Banner -->
+        <div v-if="statusMsg.text" :class="statusMsg.type === 'error'
+          ? 'bg-rose-50 text-rose-900 border-rose-200/80 shadow-rose-500/5'
+          : 'bg-emerald-50 text-emerald-900 border-emerald-200/80 shadow-emerald-500/5'"
+          class="flex items-center gap-3 px-4 py-3 border rounded-xl text-sm font-semibold shadow-sm transition-all">
+          <span :class="statusMsg.type === 'error' ? 'bg-rose-500' : 'bg-emerald-500'" class="w-2 h-2 rounded-full shrink-0"></span>
+          <span>{{ statusMsg.text }}</span>
         </div>
 
-        <section v-if="mode === 'camera'" class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 mb-6">
-          <div id="reader" class="w-full h-64 bg-slate-900 rounded-lg overflow-hidden flex items-center justify-center text-slate-400 text-sm">Initializing camera stream...</div>
-          <div class="flex justify-between items-center mt-4">
-            <p class="text-xs text-slate-600">Session count: <b class="text-slate-900">{{ sessionCount }}</b> <span v-if="lastScan">| Last: <code class="bg-slate-100 px-1 py-0.5 rounded text-teal-700">{{ lastScan }}</code></span></p>
-            <button @click="closeMode" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-lg transition cursor-pointer">Close Camera</button>
+        <!-- Scanner Card -->
+        <section v-if="mode === 'camera'" class="bg-slate-900 p-4 sm:p-6 rounded-2xl shadow-xl border border-slate-800 text-white transition-all">
+          <div class="max-w-[800px] mx-auto">
+            <div class="flex items-center justify-between mb-3 px-1">
+              <div class="flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse"></span>
+                <span class="text-xs font-bold uppercase tracking-wider text-slate-300">Live Optical Viewfinder</span>
+              </div>
+              <span class="text-[11px] font-mono text-slate-400">Align barcode horizontally</span>
+            </div>
+
+            <div class="relative w-full max-w-[800px] h-[280px] mx-auto bg-slate-950 rounded-xl overflow-hidden ring-1 ring-white/15 shadow-inner flex items-center justify-center">
+              <div id="reader" class="w-full h-full flex items-center justify-center text-slate-400 text-sm">
+                Initializing camera stream...
+              </div>
+              <div class="pointer-events-none absolute inset-4 border border-teal-400/20 rounded-lg"></div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row justify-between items-center gap-3 mt-4 pt-3 border-t border-slate-800">
+              <div class="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                <span class="bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700">
+                  Session Scans: <strong class="text-teal-400 font-bold ml-1">{{ sessionCount }}</strong>
+                </span>
+                <span v-if="lastScan" class="bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700 flex items-center gap-1.5">
+                  <span class="text-slate-400">Last:</span>
+                  <code class="font-mono text-emerald-400 font-bold">{{ lastScan }}</code>
+                </span>
+              </div>
+              <button @click="closeMode" class="w-full sm:w-auto px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold uppercase tracking-wider rounded-xl transition cursor-pointer">
+                Close Scanner
+              </button>
+            </div>
           </div>
         </section>
 
-        <section v-if="mode === 'keyboard'" class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 mb-6">
-          <div class="flex gap-2">
-            <input v-model="typed" placeholder="Enter tracking number..." @keydown.enter.prevent="saveTyped" autofocus class="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
-            <button @click="saveTyped" :disabled="!typed.trim()" class="px-4 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg shadow-sm transition cursor-pointer">Save</button>
-            <button @click="closeMode" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-lg transition cursor-pointer">Close</button>
+        <!-- Batch Manual Keyboard Entry Panel (Textarea) -->
+        <section v-if="mode === 'keyboard'" class="bg-white p-4 sm:p-5 rounded-2xl shadow-md border border-slate-200/90">
+          <div class="flex flex-col gap-3">
+            <div class="relative">
+              <textarea v-model="typed" rows="3" placeholder="Paste or type multiple tracking numbers separated by commas, spaces, or new lines..." class="w-full p-3.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500 transition resize-y"></textarea>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button @click="closeMode" class="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition cursor-pointer">
+                Close
+              </button>
+              <button @click="saveTyped" :disabled="!typed.trim()" class="px-6 py-2.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white text-sm font-bold rounded-xl shadow-sm transition cursor-pointer">
+                Batch Verify & Save
+              </button>
+            </div>
           </div>
         </section>
 
-        <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <!-- Modernized Manifest & Scan Table -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200/90 overflow-hidden">
           <div class="overflow-x-auto">
             <table class="w-full text-left border-collapse">
               <thead>
-                <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                  <th class="p-3 text-center w-12">#</th>
-                  <th class="p-3">Tracking Number</th>
-                  <th class="p-3">Hub</th>
-                  <th class="p-3">Aging</th>
-                  <th class="p-3">Status / Verification</th>
-                  <th class="p-3">Timestamp</th>
-                  <th class="p-3">Method</th>
-                  <th class="p-3">Notes</th>
+                <tr class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  <th class="py-3.5 px-4 text-center w-12">#</th>
+                  <th class="py-3.5 px-4">Tracking Number</th>
+                  <th class="py-3.5 px-4">Hub</th>
+                  <th class="py-3.5 px-4">Aging</th>
+                  <th class="py-3.5 px-4">Verification Status</th>
+                  <th class="py-3.5 px-4">Timestamp</th>
+                  <th class="py-3.5 px-4">Method</th>
+                  <th class="py-3.5 px-4">Notes</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 text-sm">
                 <tr v-for="(r, i) in unifiedRows" :key="r.id" :class="{
-                  'bg-rose-100 border-l-4 border-rose-600 text-rose-900 font-semibold animate-pulse': r.aging >= 8 && r.aging <= 9,
-                  'bg-red-200 border-l-4 border-red-700 font-bold': r.aging >= 10,
-                  'bg-emerald-50/50': r.matchStatus === 'matched' && r.aging < 8,
-                  'bg-amber-50/50': r.matchStatus === 'unexpected' && r.aging < 8,
-                  'bg-rose-50/60': r.matchStatus === 'missing' && r.aging < 8
-                }" class="transition hover:bg-slate-50/80">
-                  <td class="p-3 text-center text-xs font-semibold text-slate-400">{{ unifiedRows.length - i }}</td>
-                  <td class="p-3 font-mono">
-                    <span class="text-slate-800 font-semibold">{{ r.code }}</span>
+                  'bg-rose-50/90 border-l-4 border-rose-600 text-rose-950 font-semibold': r.aging >= 8 && r.aging <= 9,
+                  'bg-red-100/80 border-l-4 border-red-700 text-red-950 font-bold': r.aging >= 10,
+                  'bg-emerald-50/30': r.matchStatus === 'matched' && r.aging < 8,
+                  'bg-amber-50/30': r.matchStatus === 'unexpected' && r.aging < 8,
+                  'bg-rose-50/30': r.matchStatus === 'missing' && r.aging < 8
+                }" class="transition-colors hover:bg-slate-50">
+                  <td class="py-3.5 px-4 text-center text-xs font-bold text-slate-400">{{ unifiedRows.length - i }}</td>
+                  <td class="py-3.5 px-4 font-mono">
+                    <span class="text-slate-900 font-bold tracking-tight">{{ r.code }}</span>
                   </td>
-                  <td class="p-3 text-xs font-medium text-slate-600">{{ r.hub }}</td>
-                  <td class="p-3">
-                    <span class="px-2.5 py-1 rounded text-xs font-bold inline-block" :class="{
-                      'bg-rose-200 text-rose-900 animate-pulse': r.aging >= 8 && r.aging <= 9,
-                      'bg-red-300 text-red-950': r.aging >= 10,
-                      'bg-slate-200 text-slate-700': r.aging < 8
-                    }">{{ r.aging }} Days</span>
+                  <td class="py-3.5 px-4 text-xs font-semibold text-slate-600">{{ r.hub }}</td>
+                  <td class="py-3.5 px-4">
+                    <span class="px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1" :class="{
+                      'bg-rose-200/80 text-rose-900 animate-pulse': r.aging >= 8 && r.aging <= 9,
+                      'bg-red-600 text-white shadow-sm': r.aging >= 10,
+                      'bg-slate-100 text-slate-700 border border-slate-200/80': r.aging < 8
+                    }">{{ r.aging }}d</span>
                   </td>
-                  <td class="p-3">
+                  <td class="py-3.5 px-4">
                     <span :class="{
-                      'bg-emerald-100 text-emerald-800': r.matchStatus === 'matched',
-                      'bg-amber-100 text-amber-800': r.matchStatus === 'unexpected',
-                      'bg-rose-100 text-rose-800': r.matchStatus === 'missing',
-                      'bg-slate-100 text-slate-600': r.matchStatus === 'untracked'
-                    }" class="px-2.5 py-1 rounded-full text-xs font-bold inline-block">
-                      {{ r.matchStatus === 'matched' ? '✓ Matched' : r.matchStatus === 'missing' ? '❌ Missing' : r.matchStatus === 'unexpected' ? '⚠️ Unexpected' : 'Unchecked' }}
+                      'bg-emerald-100/80 text-emerald-800 border-emerald-200': r.matchStatus === 'matched',
+                      'bg-amber-100/80 text-amber-800 border-amber-200': r.matchStatus === 'unexpected',
+                      'bg-rose-100/80 text-rose-800 border-rose-200': r.matchStatus === 'missing',
+                      'bg-slate-100 text-slate-600 border-slate-200': r.matchStatus === 'untracked'
+                    }" class="px-2.5 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1">
+                      {{ r.matchStatus === 'matched' ? '✓ Matched' : r.matchStatus === 'missing' ? '✕ Missing' : r.matchStatus === 'unexpected' ? '⚠ Unexpected' : 'Unchecked' }}
                     </span>
                   </td>
-                  <td class="p-3 text-xs text-slate-500">{{ r.ts }}</td>
-                  <td class="p-3">
-                    <span :class="r.method === 'scanned' ? 'bg-sky-100 text-sky-800' : r.method === 'typed' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'" class="px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize">
+                  <td class="py-3.5 px-4 text-xs font-mono text-slate-500">{{ r.ts }}</td>
+                  <td class="py-3.5 px-4">
+                    <span :class="r.method === 'scanned'
+                      ? 'bg-sky-100/80 text-sky-800 border-sky-200'
+                      : r.method === 'typed'
+                        ? 'bg-amber-100/80 text-amber-800 border-amber-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'"
+                      class="px-2.5 py-0.5 rounded-md border text-[11px] font-bold capitalize">
                       {{ r.method }}
                     </span>
                   </td>
-                  <td class="p-3">
-                    <span class="text-xs text-slate-600">{{ r.note || '-' }}</span>
+                  <td class="py-3.5 px-4">
+                    <span class="text-xs text-slate-500">{{ r.note || '—' }}</span>
                   </td>
                 </tr>
+
+                <!-- Empty / Unselected States -->
                 <tr v-if="!currentStationId">
-                  <td colspan="8" class="p-8 text-center text-amber-600 text-sm font-medium">⚠️ Please select a station from the dropdown above to view records and start scanning.</td>
+                  <td colspan="8" class="p-12 text-center">
+                    <div class="inline-flex flex-col items-center max-w-sm">
+                      <span class="text-2xl mb-2">📍</span>
+                      <p class="text-sm font-bold text-slate-800">No Station Selected</p>
+                      <p class="text-xs text-slate-500 mt-1">Choose a station from the top navigation bar to load the manifest and start scanning.</p>
+                    </div>
+                  </td>
                 </tr>
                 <tr v-else-if="!unifiedRows.length">
-                  <td colspan="8" class="p-8 text-center text-slate-400 text-sm">No packages recorded or loaded in master list for this station. Use 📷 Camera or ⌨️ Manual.</td>
+                  <td colspan="8" class="p-12 text-center">
+                    <div class="inline-flex flex-col items-center max-w-sm">
+                      <span class="text-2xl mb-2">📦</span>
+                      <p class="text-sm font-bold text-slate-800">Ready to Scan</p>
+                      <p class="text-xs text-slate-500 mt-1">No packages recorded yet for this station. Open the Barcode Scanner or Manual Entry above.</p>
+                    </div>
+                  </td>
                 </tr>
               </tbody>
             </table>

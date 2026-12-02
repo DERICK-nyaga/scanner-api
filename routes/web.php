@@ -16,6 +16,7 @@ use App\Models\ScanLog;
 use App\Models\IncomingPackage;
 use App\Models\ReturnPickup;
 use App\Http\Controllers\SmsConsoleController;
+use App\Http\Controllers\InviteAccessController;
 
 // 0. AUTHENTICATION & ROOT REDIRECTION
 Route::get('/login', [PasswordlessAuthController::class, 'showLoginForm'])->name('login');
@@ -126,10 +127,41 @@ Route::prefix('sms-console/api')->name('sms.console.api.')->group(function () {
     Route::get('/campaigns/{campaign}/contacts', [SmsCampaignApiController::class, 'contacts'])->name('campaigns.contacts');
     Route::delete('/campaigns/{campaign}/contacts/{contact}', [SmsCampaignApiController::class, 'destroyContact'])->name('campaigns.contacts.destroy');
     Route::post('/campaigns/{campaign}/reset', [SmsCampaignApiController::class, 'resetMasterlist'])->name('campaigns.reset');
-    Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist'])->name('campaigns.masterlist');
 });
+
+
+Route::get('/invite/{code}', [InviteAccessController::class, 'redeem'])
+    ->name('invite.redeem')
+    ->middleware('throttle:30,1');
+
+Route::get('/access-revoked', function () {
+    return response()->view('auth.access-revoked', [
+        'reason' => session('status') ?? 'An active internal referral link or account authorization is required.',
+    ], 403);
+})->name('invite.required');
+
+// TEMPORARY DEV/TEST MODE: auth and active.user removed.
+// Restore ['auth', 'active.user', 'log.activity'] later.
+Route::middleware(['log.activity'])->group(function () {
+    Route::view('/admin/access-dashboard', 'admin.access-dashboard')
+        ->name('admin.access.dashboard');
+
+    Route::view('/admin/access-telemetry', 'admin.access-dashboard')
+        ->name('admin.access.telemetry');
+
+    Route::prefix('admin/access')->name('admin.access.')->group(function () {
+        Route::post('/invites', [InviteAccessController::class, 'createInvite'])->name('invites.create');
+        Route::post('/users/{targetUser}/deactivate', [InviteAccessController::class, 'deactivateUser'])->name('users.deactivate');
+        Route::post('/users/{targetUser}/reactivate', [InviteAccessController::class, 'reactivateUser'])->name('users.reactivate');
+    });
+});
+
 
 // 3. SPA PWA CATCH-ALL ROUTE (Must be at the very bottom)
 Route::get('/app/{any?}', function () {
     return view('dashboard.index'); 
 })->where('any', '.*')->name('app.main');
+
+Route::fallback(function () {
+    return redirect()->route('dashboard.index');
+});

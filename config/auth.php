@@ -42,6 +42,10 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+        'station' => [
+            'driver' => 'session',
+            'provider' => 'stations',
+        ],
     ],
 
     /*
@@ -65,6 +69,11 @@ return [
         'users' => [
             'driver' => 'eloquent',
             'model' => env('AUTH_MODEL', User::class),
+        ],
+
+        'stations' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\Station::class,
         ],
 
         // 'users' => [

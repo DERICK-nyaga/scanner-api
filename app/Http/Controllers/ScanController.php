@@ -9,7 +9,9 @@ class ScanController extends Controller
 {
     public function index(Request $request)
     {
-        $stationId = $request->query('station_id');
+        $stationId = $request->user() instanceof \App\Models\User
+            ? $request->user()->current_station_id
+            : $request->query('station_id');
         
         if (!$stationId) {
             return response()->json([], 200);
@@ -34,7 +36,9 @@ class ScanController extends Controller
 
     public function export(Request $request)
     {
-        $stationId = $request->query('station_id', 1);
+        $stationId = $request->user() instanceof \App\Models\User
+            ? $request->user()->current_station_id
+            : $request->query('station_id', 1);
         
         return response()->streamDownload(function () use ($stationId) {
             $out = fopen('php://output', 'w');

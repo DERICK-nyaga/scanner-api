@@ -112,6 +112,44 @@
 
     </div>
 
+    <!-- STATION MANIFEST NOTES & REMARKS (ADMIN MANAGED) -->
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
+        <div class="mb-4">
+            <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                <i class="fa-solid fa-note-sticky text-teal-600"></i> Station Manifest Notes & Remarks
+            </h3>
+            <p class="text-xs text-slate-500 mt-1">Attach administrative notes or handling instructions to specific package tracking numbers across any station manifest.</p>
+        </div>
+
+        <div id="adminNoteAlert" class="hidden rounded-xl p-3 text-xs mb-4"></div>
+
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div class="md:col-span-3">
+                <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1.5">Select Station</label>
+                <select id="adminNoteStation" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white">
+                    <option value="" disabled selected>Select station...</option>
+                    @foreach($stations as $station)
+                        <option value="{{ $station->id }}">{{ $station->unique_identifier }}</option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="md:col-span-3">
+                <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1.5">Tracking Number</label>
+                <input type="text" id="adminNoteCode" placeholder="Enter tracking code..." class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs font-mono focus:ring-2 focus:ring-hub-500 bg-white">
+            </div>
+            <div class="md:col-span-4">
+                <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1.5">Administrative Note</label>
+                <input type="text" id="adminNoteText" placeholder="Enter note remark..." class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white">
+            </div>
+            <div class="md:col-span-2">
+                <button type="button" id="saveAdminNoteBtn" class="w-full bg-teal-600 hover:bg-teal-700 text-white font-medium py-2.5 px-4 rounded-lg text-xs shadow-sm transition flex items-center justify-center gap-1.5">
+                    <i class="fa-solid fa-floppy-disk"></i>
+                    <span>Save Note</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- ADMIN BATCH SAVE & PERMANENT ARCHIVE CARD -->
     <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
         <div class="mb-4">
@@ -299,6 +337,68 @@
 
 <script> 
 document.addEventListener('DOMContentLoaded', () => { 
+    // --- ADMIN MANIFEST NOTES HANDLER ---
+    const adminNoteStation = document.getElementById('adminNoteStation');
+    const adminNoteCode = document.getElementById('adminNoteCode');
+    const adminNoteText = document.getElementById('adminNoteText');
+    const saveAdminNoteBtn = document.getElementById('saveAdminNoteBtn');
+    const adminNoteAlert = document.getElementById('adminNoteAlert');
+
+    function showAdminNoteAlert(message, type = 'success') { 
+        adminNoteAlert.className = type === 'success' 
+            ? 'rounded-xl p-3 text-xs mb-4 bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-2'
+            : 'rounded-xl p-3 text-xs mb-4 bg-red-50 border border-red-200 text-red-800 flex items-center gap-2';
+        adminNoteAlert.innerHTML = `<i class="fa-solid fa-circle-${type === 'success' ? 'check' : 'exclamation'} text-sm"></i> <span>${message}</span>`;
+        adminNoteAlert.classList.remove('hidden'); 
+        setTimeout(() => adminNoteAlert.classList.add('hidden'), 4000); 
+    }
+
+    saveAdminNoteBtn.addEventListener('click', async () => {
+        const stationId = adminNoteStation.value;
+        const trackingCode = adminNoteCode.value.trim().toUpperCase();
+        const noteText = adminNoteText.value.trim();
+
+        if (!stationId) {
+            showAdminNoteAlert('Please select a station.', 'danger');
+            return;
+        }
+        if (!trackingCode) {
+            showAdminNoteAlert('Please enter a tracking code.', 'danger');
+            return;
+        }
+
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        saveAdminNoteBtn.disabled = true;
+        saveAdminNoteBtn.textContent = 'Saving Note...';
+
+        try {
+            // Updated route path to match your API prefix structure (/api/admin/...)
+            const res = await fetch(`/api/admin/stations/${stationId}/notes`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken
+                },
+                body: JSON.stringify({ code: trackingCode, note: noteText })
+            });
+
+            if (res.ok) {
+                showAdminNoteAlert(`Note successfully attached to ${trackingCode}!`, 'success');
+                adminNoteCode.value = '';
+                adminNoteText.value = '';
+            } else {
+                throw new Error('Failed to save note');
+            }
+        } catch (e) {
+            showAdminNoteAlert('Network or server error while saving note.', 'danger');
+        } finally {
+            saveAdminNoteBtn.disabled = false;
+            saveAdminNoteBtn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> <span>Save Note</span>';
+        }
+    });
+
+    // --- MASTER LIST REAL-TIME MANAGEMENT ---
     const stationSelect = document.getElementById('masterStationSelect'); 
     const formStationId = document.getElementById('formStationId'); 
     const masterTableBody = document.getElementById('masterTableBody'); 
@@ -379,6 +479,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } 
     }); 
 
+    // --- SECURITY ACCESS CONTROLS ---
     const securityStationSelect = document.getElementById('securityStationSelect'); 
     const selectAllCheckbox = document.getElementById('selectAllStations'); 
     const disableManualToggle = document.getElementById('disableManualToggle'); 

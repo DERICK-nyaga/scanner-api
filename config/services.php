@@ -44,4 +44,15 @@ return [
         'webhook_secret' => env('SMS_WEBHOOK_SECRET'),
     ],
 
+    'clamav' => [
+        'enabled' => env('CLAMAV_ENABLED', true),
+        'binary'  => env('CLAMAV_BINARY', 'clamscan'), // e.g., '/usr/bin/clamscan' or '/usr/local/bin/clamscan'
+        'fail_open' => env('CLAMAV_FAIL_OPEN', false), // false = block upload if scanner binary is unavailable
+    ],
+
+    'sqids' => [
+        'alphabet' => env('SQIDS_ALPHABET'),
+        'min_length' => env('SQIDS_MIN_LENGTH', 6),
+    ],
+
 ];

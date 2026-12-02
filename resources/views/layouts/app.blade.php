@@ -137,6 +137,39 @@
         </main>
     </div>
 
+    <!-- Global PWA Installation & Standalone Telemetry -->
+    <script>
+    (() => {
+        const isStandalone = window.matchMedia('(display-mode: standalone)').matches
+            || window.navigator.standalone === true;
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const sessionUserId = window.LaravelUser?.id ? Number(window.LaravelUser.id) : null;
+
+        function reportPwa(eventName) {
+            fetch('/api/telemetry/pwa-installed', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-App-Display-Mode': isStandalone ? 'standalone' : 'browser',
+                    ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+                },
+                body: JSON.stringify({
+                    user_id: Number.isInteger(sessionUserId) && sessionUserId > 0 ? sessionUserId : null,
+                    platform: navigator.platform || '',
+                    display_mode: isStandalone ? 'standalone' : 'browser',
+                    event: eventName,
+                }),
+            }).catch(() => {});
+        }
+
+        window.addEventListener('appinstalled', () => reportPwa('appinstalled'));
+        if (isStandalone) {
+            reportPwa('standalone_launch');
+        }
+    })();
+    </script>
+
     @stack('scripts')
 </body>
 </html>

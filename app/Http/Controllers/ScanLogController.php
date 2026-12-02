@@ -21,6 +21,10 @@ class ScanLogController extends Controller {
         ]);
 
         $stationId = $validated['station_id'];
+        $user = $request->user();
+        if ($user instanceof \App\Models\User && (int) $stationId !== (int) $user->current_station_id) {
+            return response()->json(['message' => 'This account is assigned to one station only.'], 403);
+        }
         $syncedCount = 0;
 
         DB::transaction(function () use ($validated, $stationId, &$syncedCount) {

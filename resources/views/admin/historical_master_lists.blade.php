@@ -1,90 +1,113 @@
 @extends('layouts.app')
 
+@section('title', 'PickUp Hub | Historical Master Lists')
+
 @section('content')
-<div class="container py-4">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-        <h2>📋 Historical Uploaded Master Lists</h2>
-        <div class="d-flex gap-2">
-            <a href="{{ route('admin.scan.logs') }}" class="btn btn-outline-success btn-sm">📜 View Scan Logs</a>
-            <a href="{{ route('admin.dashboard') }}" class="btn btn-outline-primary btn-sm">⬅️ Back to Dashboard</a>
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+
+    <!-- PAGE HEADER -->
+    <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+        <div>
+            <span class="bg-hub-50 text-hub-700 border border-hub-200 text-[10px] font-bold px-2.5 py-1 rounded-md uppercase tracking-wider">Archives</span>
+            <h1 class="text-2xl font-bold text-slate-900 mt-1 flex items-center gap-2">
+                <i class="fa-solid fa-clock-rotate-left text-hub-600"></i> Historical Uploaded Master Lists
+            </h1>
+            <p class="text-xs text-slate-500 mt-0.5">Browse historical expected package inventories, tracking batches, and active status logs across stations.</p>
+        </div>
+        <div class="flex items-center gap-2.5">
+            <a href="{{ route('admin.scan.logs') }}" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-medium px-3.5 py-2 rounded-lg transition flex items-center gap-2">
+                <i class="fa-solid fa-scroll"></i> View Scan Logs
+            </a>
+            <a href="{{ route('admin.dashboard') }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium px-3.5 py-2 rounded-lg transition flex items-center gap-2">
+                <i class="fa-solid fa-arrow-left"></i> Back to Dashboard
+            </a>
         </div>
     </div>
 
-    <!-- Filter Card -->
-    <div class="card shadow-sm border-0 mb-4">
-        <div class="card-body">
-            <form method="GET" action="{{ route('admin.historical.master') }}" class="row g-3 align-items-end">
-                <div class="col-md-6">
-                    <label class="form-label fw-bold">Filter by Station</label>
-                    <select name="station_id" class="form-select">
-                        <option value="">All Stations</option>
-                        @foreach($stations as $station)
-                            <option value="{{ $station->id }}" {{ $stationId == $station->id ? 'selected' : '' }}>
-                                {{ $station->unique_identifier }}
-                            </option>
-                        @endforeach
-                    </select>
-                </div>
-                <div class="col-md-6 d-flex gap-2">
-                    <button type="submit" class="btn btn-primary w-100">🔍 Filter Records</button>
-                    <a href="{{ route('admin.historical.master') }}" class="btn btn-light border">Reset</a>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- Historical Master Lists Table -->
-    <div class="card shadow-sm border-0">
-        <div class="card-body p-0">
-            <div class="table-responsive">
-                <table class="table table-hover mb-0 text-sm align-middle">
-                    <thead class="table-light">
-                        <tr>
-                            <th class="py-3 ps-3">Station</th>
-                            <th class="py-3">Tracking Number</th>
-                            <th class="py-3">Hub</th>
-                            <th class="py-3">Initial Aging</th>
-                            <th class="py-3">Status</th>
-                            <th class="py-3 pe-3">Uploaded / Created At</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @forelse($historicalMasterLists as $item)
-                            <tr>
-                                <td class="fw-bold ps-3">{{ $item->station->unique_identifier ?? 'N/A' }}</td>
-                                <td class="font-mono text-teal-700 fw-bold">{{ $item->tracking_number }}</td>
-                                <td>{{ $item->hub }}</td>
-                                <td>{{ $item->aging }} Days</td>
-                                <td>
-                                    <span class="badge bg-{{ $item->is_active ? 'success' : 'secondary' }}">
-                                        {{ $item->is_active ? 'Active Batch' : 'Archived' }}
-                                    </span>
-                                </td>
-                                <td class="text-muted small pe-3">{{ $item->created_at }}</td>
-                            </tr>
-                        @empty
-                            <tr>
-                                <td colspan="6" class="text-center py-5 text-muted">No master list archives found.</td>
-                            </tr>
-                        @endforelse
-                    </tbody>
-                </table>
+    <!-- FILTER CARD -->
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+        <form method="GET" action="{{ route('admin.historical.master') }}" class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div class="md:col-span-8">
+                <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1.5">Filter by Station</label>
+                <select name="station_id" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white">
+                    <option value="">All Stations</option>
+                    @foreach($stations as $station)
+                        <option value="{{ $station->id }}" {{ $stationId == $station->id ? 'selected' : '' }}>
+                            {{ $station->unique_identifier }}
+                        </option>
+                    @endforeach
+                </select>
             </div>
+            <div class="md:col-span-4 flex gap-2">
+                <button type="submit" class="flex-1 bg-hub-600 hover:bg-hub-700 text-white font-medium py-2.5 px-4 rounded-lg text-xs shadow-sm transition flex items-center justify-center gap-2">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <span>Filter Records</span>
+                </button>
+                <a href="{{ route('admin.historical.master') }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium py-2.5 px-4 rounded-lg text-xs transition flex items-center justify-center">
+                    Reset
+                </a>
+            </div>
+        </form>
+    </div>
+
+    <!-- HISTORICAL MASTER LISTS TABLE CARD -->
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+        <div class="overflow-x-auto flex-1">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 text-slate-600 font-semibold uppercase tracking-wider border-b border-slate-200">
+                    <tr>
+                        <th class="p-4 pl-6">Station</th>
+                        <th class="p-4">Tracking Number</th>
+                        <th class="p-4">Hub</th>
+                        <th class="p-4">Initial Aging</th>
+                        <th class="p-4">Status</th>
+                        <th class="p-4 pr-6 text-right">Uploaded / Created At</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 text-slate-700">
+                    @forelse($historicalMasterLists as $item)
+                        <tr class="hover:bg-slate-50 transition">
+                            <td class="p-4 pl-6 font-bold text-slate-900">{{ $item->station->unique_identifier ?? 'N/A' }}</td>
+                            <td class="p-4 font-mono font-bold text-hub-700">{{ $item->tracking_number }}</td>
+                            <td class="p-4 text-slate-600">{{ $item->hub }}</td>
+                            <td class="p-4 text-slate-600">{{ $item->aging }} Days</td>
+                            <td class="p-4">
+                                @if($item->is_active)
+                                    <span class="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold px-2.5 py-1 rounded-full uppercase tracking-wider">
+                                        Active Batch
+                                    </span>
+                                @else
+                                    <span class="bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold px-2.5 py-1 rounded-full uppercase tracking-wider">
+                                        Archived
+                                    </span>
+                                @endif
+                            </td>
+                            <td class="p-4 pr-6 text-right text-slate-400">{{ $item->created_at }}</td>
+                        </tr>
+                    @empty
+                        <tr>
+                            <td colspan="6" class="p-12 text-center text-slate-400 italic">
+                                No master list archives found.
+                            </td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
         </div>
         
-        <!-- Enhanced Modern Bootstrap Pagination Footer -->
-        <div class="card-footer bg-white py-3 px-4 d-flex flex-column flex-md-row justify-content-between align-items-center gap-3">
-            <div class="text-muted small">
+        <!-- Pagination Footer -->
+        <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-3">
+            <div class="text-xs text-slate-500">
                 Showing 
-                <span class="fw-semibold text-dark">{{ $historicalMasterLists->firstItem() ?? 0 }}</span> 
+                <span class="font-semibold text-slate-800">{{ $historicalMasterLists->firstItem() ?? 0 }}</span> 
                 to 
-                <span class="fw-semibold text-dark">{{ $historicalMasterLists->lastItem() ?? 0 }}</span> 
+                <span class="font-semibold text-slate-800">{{ $historicalMasterLists->lastItem() ?? 0 }}</span> 
                 of 
-                <span class="fw-semibold text-dark">{{ $historicalMasterLists->total() }}</span> entries
+                <span class="font-semibold text-slate-800">{{ $historicalMasterLists->total() }}</span> entries
             </div>
             
-            <div>
-                {{ $historicalMasterLists->withQueryString()->onEachSide(1)->links('pagination::bootstrap-5') }}
+            <div class="tailwind-pagination">
+                {{ $historicalMasterLists->withQueryString()->onEachSide(1)->links() }}
             </div>
         </div>
     </div>

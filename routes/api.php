@@ -9,6 +9,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
 use App\Http\Controllers\Api\SmsCampaignApiController;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\AccessTelemetryController;
+use App\Http\Controllers\InviteAccessController;
 
 // 1. AUTHENTICATION API ENDPOINTS
 Route::post('/login/request-access', [PasswordlessAuthController::class, 'authenticateByEmail']);
@@ -103,3 +105,21 @@ Route::prefix('sms')->group(function () {
 
 Route::post('/sms/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed']);
 Route::post('/sms/webhooks/dlr', [SmsCampaignApiController::class, 'deliveryReportWebhook']);
+
+// Telemetry & Admin Access routes with web session + activity logging
+Route::middleware(['web', 'log.activity'])->group(function () {
+    Route::post('/station/switch', [AccessTelemetryController::class, 'switchStation'])
+        ->name('api.station.switch');
+
+    Route::post('/telemetry/pwa-installed', [AccessTelemetryController::class, 'recordPwaInstall'])
+        ->name('api.telemetry.pwa-installed');
+
+    Route::get('/admin/telemetry/summary', [AccessTelemetryController::class, 'dashboardSummary'])
+        ->name('api.admin.telemetry.summary');
+
+    Route::prefix('admin/access')->name('api.admin.access.')->group(function () {
+        Route::post('/invites', [InviteAccessController::class, 'createInvite'])->name('invites.create');
+        Route::post('/users/{targetUser}/deactivate', [InviteAccessController::class, 'deactivateUser'])->name('users.deactivate');
+        Route::post('/users/{targetUser}/reactivate', [InviteAccessController::class, 'reactivateUser'])->name('users.reactivate');
+    });
+});

@@ -18,10 +18,11 @@
     $selectedTplId = old('template_id', $campaign->sms_message_template_id ?? $defaultTpl?->id);
     $initialMessage = old('default_message', filled($campaign->default_message) ? $campaign->default_message : ($defaultTpl?->body ?? ''));
     $initialFailedCount = (int) ($campaign->total_failed ?? 0);
+    $campaignPublicKey = $campaign->public_id ?? (string) $campaign->id;
 @endphp
 
 <div class="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-50/70 via-slate-50 to-slate-100/80 py-6 px-4 sm:px-6 lg:px-8 antialiased selection:bg-indigo-600 selection:text-white"
-     data-campaign-id="{{ $campaign->id }}"
+     data-campaign-id="{{ $campaignPublicKey }}"
      data-api-base="{{ url('/sms-console/api') }}">
     <div class="max-w-7xl mx-auto space-y-6">
 
@@ -40,7 +41,7 @@
                             SMS Dispatch Engine
                         </span>
                         <span class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-mono font-medium bg-slate-100 text-slate-600 border border-slate-200/70">
-                            Campaign #{{ $campaign->id }}
+                            Campaign {{ $campaignPublicKey }}
                         </span>
                     </div>
 
@@ -484,7 +485,7 @@
 <script>
     (() => {
         const root = document.querySelector('[data-campaign-id]');
-        const campaignId = Number(root?.dataset.campaignId || {{ $campaign->id }});
+        const initialCampaignKey = root?.dataset.campaignId || @json($campaignPublicKey);
         const apiBase = root?.dataset.apiBase || '/sms-console/api';
         const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
             || document.querySelector('#masterlist-form input[name="_token"]')?.value
@@ -513,11 +514,15 @@
         let receivedLivePush = false;
         let isRetryingFailed = false;
         let currentCampaignState = {
-            id: campaignId,
+            public_id: initialCampaignKey,
             status: @json($campaign->status),
             total_failed: {{ (int) ($campaign->total_failed ?? 0) }},
         };
         let currentAuditState = null;
+
+        function getCampaignKey() {
+            return currentCampaignState?.public_id || initialCampaignKey;
+        }
 
         function stopTallyHeartbeat() {
             if (tallyHeartbeatTimer) {
@@ -826,7 +831,8 @@
         searchInput?.addEventListener('input', applyTableFilter);
 
         async function loadCampaign() {
-            const res = await fetch(`${apiBase}/campaigns/${campaignId}`, { headers: { 'Accept': 'application/json' } });
+            const campaignKey = getCampaignKey();
+            const res = await fetch(`${apiBase}/campaigns/${campaignKey}`, { headers: { 'Accept': 'application/json' } });
             const json = await parseResponse(res);
             if (!res.ok || !json.data) {
                 return null;
@@ -839,7 +845,8 @@
         }
 
         async function loadContacts(silentOnError = false) {
-            const res = await fetch(`${apiBase}/campaigns/${campaignId}/contacts`, { headers: { 'Accept': 'application/json' } });
+            const campaignKey = getCampaignKey();
+            const res = await fetch(`${apiBase}/campaigns/${campaignKey}/contacts`, { headers: { 'Accept': 'application/json' } });
             const json = await parseResponse(res);
             const rows = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : null);
             if (!res.ok || !rows) {
@@ -939,7 +946,7 @@
 
         // Public channel subscription — no auth handshake required
         if (window.Echo) {
-            window.Echo.channel(`sms-campaign.${campaignId}`)
+            window.Echo.channel(`sms-campaign.${getCampaignKey()}`)
                 .listen('.campaign.progress', (e) => {
                     receivedLivePush = true;
                     stopTallyHeartbeat();
@@ -951,7 +958,8 @@
             setButtonBusy(resetMasterlistBtn, true, 'Resetting...');
             stopPolling();
             try {
-                const res = await fetch(`${apiBase}/campaigns/${campaignId}/reset`, {
+                const campaignKey = getCampaignKey();
+                const res = await fetch(`${apiBase}/campaigns/${campaignKey}/reset`, {
                     method: 'POST',
                     headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' }
                 });
@@ -980,8 +988,9 @@
             stopPolling();
 
             try {
+                const campaignKey = getCampaignKey();
                 const formData = new FormData(e.target);
-                const res = await fetch(`${apiBase}/campaigns/${campaignId}/masterlist`, {
+                const res = await fetch(`${apiBase}/campaigns/${campaignKey}/masterlist`, {
                     method: 'POST',
                     headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
                     body: formData
@@ -1008,10 +1017,11 @@
             setButtonBusy(btn, true, 'Queueing...');
 
             try {
+                const campaignKey = getCampaignKey();
                 const message = document.getElementById('default_message').value;
                 const batchSize = document.getElementById('batch_size').value;
 
-                const res = await fetch(`${apiBase}/campaigns/${campaignId}/send`, {
+                const res = await fetch(`${apiBase}/campaigns/${campaignKey}/send`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -1042,13 +1052,14 @@
             setButtonBusy(retryFailedBtn, true, 'Retrying...');
 
             try {
+                const campaignKey = getCampaignKey();
                 const message = document.getElementById('default_message')?.value || '';
                 const batchSize = Number(document.getElementById('batch_size')?.value || 0);
                 const payload = {};
                 if (message.trim() !== '') payload.message = message.trim();
                 if (batchSize > 0) payload.batch_size = batchSize;
 
-                const res = await fetch(`${apiBase}/campaigns/${campaignId}/retry-failed`, {
+                const res = await fetch(`${apiBase}/campaigns/${campaignKey}/retry-failed`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -1090,7 +1101,8 @@
             setButtonBusy(btn, true, 'Auditing...');
 
             try {
-                const res = await fetch(`${apiBase}/campaigns/${campaignId}/audit`, { headers: { 'Accept': 'application/json' } });
+                const campaignKey = getCampaignKey();
+                const res = await fetch(`${apiBase}/campaigns/${campaignKey}/audit`, { headers: { 'Accept': 'application/json' } });
                 const audit = await parseResponse(res);
 
                 if (!res.ok) {

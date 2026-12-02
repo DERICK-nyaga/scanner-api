@@ -15,7 +15,7 @@
             <p class="text-xs text-slate-500 mt-0.5">Upload, archive, and review physical receipts, signed waybills, and proofs of dispatch for station packages.</p>
         </div>
         <div>
-            <a href="{{ route('admin.dashboard') }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium px-3.5 py-2 rounded-lg transition flex items-center gap-2">
+            <a href="{{ route('dashboard.index') }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium px-3.5 py-2 rounded-lg transition flex items-center gap-2">
                 <i class="fa-solid fa-arrow-left"></i> Back to Dashboard
             </a>
         </div>

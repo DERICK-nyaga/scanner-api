@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\Mail;
 use App\Models\DeliveryNote;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class AdminController extends Controller {
 
@@ -26,6 +28,66 @@ class AdminController extends Controller {
     protected function eatToday(): Carbon
     {
         return Carbon::today('Africa/Nairobi');
+    }
+
+    /**
+     * Scan a file on disk using ClamAV before processing or storing it.
+     *
+     * @return array{clean: bool, message: string}
+     */
+    protected function scanFileWithClamAv(string $filePath): array
+    {
+        $enabled = (bool) config('services.clamav.enabled', true);
+        if (!$enabled) {
+            return ['clean' => true, 'message' => 'ClamAV scanning disabled.'];
+        }
+
+        if (!is_file($filePath) || !is_readable($filePath)) {
+            return ['clean' => false, 'message' => 'Uploaded file could not be read for antivirus scanning.'];
+        }
+
+        $binary = (string) config('services.clamav.binary', 'clamscan');
+        $failOpen = (bool) config('services.clamav.fail_open', false);
+
+        if (!function_exists('exec')) {
+            Log::warning('ClamAV scan skipped: PHP exec() is disabled in this environment.');
+            return $failOpen
+                ? ['clean' => true, 'message' => 'Scanner unavailable (fail-open).']
+                : ['clean' => false, 'message' => 'Antivirus scanner execution is unavailable on the server.'];
+        }
+
+        $command = escapeshellcmd($binary) . ' --no-summary ' . escapeshellarg($filePath) . ' 2>&1';
+        $output = [];
+        $exitCode = 1;
+
+        @exec($command, $output, $exitCode);
+        $outputText = trim(implode("\n", $output));
+
+        // ClamAV exit code 0 = clean, 1 = virus/malware found, 2+ = scanner error
+        if ($exitCode === 0) {
+            return ['clean' => true, 'message' => 'File clean.'];
+        }
+
+        if ($exitCode === 1) {
+            Log::warning('Malicious file blocked by ClamAV', [
+                'file_path' => $filePath,
+                'output'    => $outputText,
+            ]);
+
+            return ['clean' => false, 'message' => 'Malicious content detected in uploaded file. Upload blocked.'];
+        }
+
+        Log::error('ClamAV scan returned an error exit code', [
+            'exit_code' => $exitCode,
+            'output'    => $outputText,
+            'file_path' => $filePath,
+        ]);
+
+        if ($failOpen) {
+            return ['clean' => true, 'message' => 'ClamAV error bypassed (fail-open).'];
+        }
+
+        return ['clean' => false, 'message' => 'Unable to verify file safety with ClamAV scanner.'];
     }
 
     public function dashboard()
@@ -81,16 +143,66 @@ class AdminController extends Controller {
     {
         $request->validate([
             'station_id'    => 'required|exists:stations,id',
-            'delivery_note' => 'required|mimes:pdf,jpg,jpeg,png|max:5120',
+            'delivery_note' => [
+                'required',
+                'file',
+                'mimes:pdf,jpg,jpeg,png',
+                'mimetypes:application/pdf,image/jpeg,image/png',
+                'max:5120',
+            ],
         ]);
 
         $file = $request->file('delivery_note');
-        $path = $file->store('delivery_notes', 'public');
+        $scanResult = $this->scanFileWithClamAv($file->getRealPath());
+        if (!$scanResult['clean']) {
+            return back()->withErrors(['delivery_note' => $scanResult['message']]);
+        }
+
+        $originalName = $file->getClientOriginalName();
+        $ext = strtolower($file->getClientOriginalExtension());
+        $safeBaseName = (string) Str::uuid();
+
+        if ($ext === 'pdf') {
+            $rawContent = file_get_contents($file->getRealPath());
+            if ($rawContent === false || !str_starts_with(ltrim($rawContent), '%PDF-')) {
+                return back()->withErrors(['delivery_note' => 'Invalid PDF file structure.']);
+            }
+
+            $storedPath = "delivery_notes/{$safeBaseName}.pdf";
+            Storage::disk('public')->put($storedPath, $rawContent);
+        } else {
+            $rawContent = file_get_contents($file->getRealPath());
+            $resource = $rawContent !== false ? @imagecreatefromstring($rawContent) : false;
+
+            if ($resource === false) {
+                return back()->withErrors(['delivery_note' => 'Corrupted or invalid image file.']);
+            }
+
+            if ($ext === 'png') {
+                $storedPath = "delivery_notes/{$safeBaseName}.png";
+                ob_start();
+                imagepng($resource, null, 6);
+                $cleanBytes = ob_get_clean();
+            } else {
+                $storedPath = "delivery_notes/{$safeBaseName}.jpg";
+                ob_start();
+                imagejpeg($resource, null, 85);
+                $cleanBytes = ob_get_clean();
+            }
+
+            imagedestroy($resource);
+
+            if ($cleanBytes === false || $cleanBytes === '') {
+                return back()->withErrors(['delivery_note' => 'Unable to process image safely.']);
+            }
+
+            Storage::disk('public')->put($storedPath, $cleanBytes);
+        }
 
         DeliveryNote::create([
             'station_id'        => $request->station_id,
-            'original_filename' => $file->getClientOriginalName(),
-            'file_path'         => $path,
+            'original_filename' => $originalName,
+            'file_path'         => $storedPath,
         ]);
 
         return back()->with('success', 'Delivery note/waybill uploaded successfully.');
@@ -289,10 +401,18 @@ class AdminController extends Controller {
     }
 
     public function indexStations() {
+        $user = request()->user();
+        if ($user instanceof \App\Models\User) {
+            return response()->json(Station::withCount(['masterLists', 'scanLogs'])->whereKey($user->current_station_id)->get());
+        }
         return response()->json(Station::withCount(['masterLists', 'scanLogs'])->get());
     }
 
     public function getStationDetails($stationId) {
+        $user = request()->user();
+        if ($user instanceof \App\Models\User && (int) $stationId !== (int) $user->current_station_id) {
+            return response()->json(['message' => 'This account is assigned to one station only.'], 403);
+        }
         $station = Station::with(['masterLists' => function($query) {
             $query->where('is_active', true);
         }])->findOrFail($stationId);
@@ -339,7 +459,15 @@ class AdminController extends Controller {
     }
 
     public function uploadMasterList(Request $request, $stationId) {
-        $request->validate(['file' => 'required|mimes:csv,txt']);
+        $request->validate([
+            'file' => [
+                'required',
+                'file',
+                'mimes:csv,txt',
+                'mimetypes:text/plain,text/csv,application/csv',
+                'max:10240',
+            ],
+        ]);
         
         return $this->processMasterListUpload($request, $stationId, false);
     }
@@ -582,49 +710,80 @@ class AdminController extends Controller {
     public function uploadMasterListForm(Request $request) {
         $request->validate([
             'station_id' => 'required|exists:stations,id',
-            'file' => 'required|mimes:csv,txt'
+            'file'       => [
+                'required',
+                'file',
+                'mimes:csv,txt',
+                'mimetypes:text/plain,text/csv,application/csv',
+                'max:10240',
+            ],
         ]);
 
         return $this->processMasterListUpload($request, $request->station_id, false);
     }
 
     protected function processMasterListUpload(Request $request, $stationId, $isApi) {
-        $path = $request->file('file')->getRealPath();
-        $file = fopen($path, 'r');
-        $header = fgetcsv($file);
+        $uploadedFile = $request->file('file');
+        $path = $uploadedFile->getRealPath();
 
-        MasterList::where('station_id', $stationId)
-            ->where('is_active', true)
-            ->update(['is_active' => false]);
-
-        ScanLog::where('station_id', $stationId)
-            ->where('is_archived', false)
-            ->update(['is_archived' => true]);
-
-        $count = 0;
-        $eatNow = $this->eatNow();
-        while (($row = fgetcsv($file)) !== FALSE) {
-            $trackingNumber = trim($row[0] ?? '');
-            if (empty($trackingNumber)) continue;
-
-            $hub = trim($row[1] ?? 'KE-3PL-Flexcom');
-            $agingDays = intval($row[2] ?? 0);
-            
-            $arrivalDate = $eatNow->copy()->subDays($agingDays);
-
-            MasterList::updateOrCreate(
-                ['station_id' => $stationId, 'tracking_number' => $trackingNumber],
-                [
-                    'hub'             => $hub,
-                    'aging'           => $agingDays,
-                    'arrival_date'    => $arrivalDate,
-                    'expiration_date' => $arrivalDate->copy()->addDays(10),
-                    'is_active'       => true
-                ]
-            );
-            $count++;
+        $scanResult = $this->scanFileWithClamAv($path);
+        if (!$scanResult['clean']) {
+            return $isApi
+                ? response()->json(['message' => $scanResult['message']], 422)
+                : back()->withErrors(['file' => $scanResult['message']]);
         }
-        fclose($file);
+
+        $rawSample = file_get_contents($path, false, null, 0, 4096);
+        if ($rawSample === false || str_contains($rawSample, "\0")) {
+            return $isApi
+                ? response()->json(['message' => 'Invalid or binary file content detected.'], 422)
+                : back()->withErrors(['file' => 'Invalid or binary file content detected.']);
+        }
+
+        $file = fopen($path, 'r');
+        if (!$file) {
+            return $isApi
+                ? response()->json(['message' => 'Unable to read uploaded file.'], 500)
+                : back()->withErrors(['file' => 'Unable to read uploaded file.']);
+        }
+
+        try {
+            $header = fgetcsv($file);
+
+            MasterList::where('station_id', $stationId)
+                ->where('is_active', true)
+                ->update(['is_active' => false]);
+
+            ScanLog::where('station_id', $stationId)
+                ->where('is_archived', false)
+                ->update(['is_archived' => true]);
+
+            $count = 0;
+            $eatNow = $this->eatNow();
+            while (($row = fgetcsv($file)) !== FALSE) {
+                $trackingNumber = trim($row[0] ?? '');
+                if (empty($trackingNumber)) continue;
+
+                $hub = trim($row[1] ?? 'KE-3PL-Flexcom');
+                $agingDays = intval($row[2] ?? 0);
+                
+                $arrivalDate = $eatNow->copy()->subDays($agingDays);
+
+                MasterList::updateOrCreate(
+                    ['station_id' => $stationId, 'tracking_number' => $trackingNumber],
+                    [
+                        'hub'             => $hub,
+                        'aging'           => $agingDays,
+                        'arrival_date'    => $arrivalDate,
+                        'expiration_date' => $arrivalDate->copy()->addDays(10),
+                        'is_active'       => true
+                    ]
+                );
+                $count++;
+            }
+        } finally {
+            fclose($file);
+        }
 
         if ($isApi) {
             return response()->json(['message' => "Successfully imported {$count} records."]);

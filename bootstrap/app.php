@@ -1,9 +1,12 @@
 <?php
 
+use App\Http\Middleware\EnsureActiveUser;
+use App\Http\Middleware\LogUserActivity;
+use App\Http\Middleware\EnsureWorkspaceAccess;
+use App\Http\Middleware\EnsureAdministrator;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Http\Request;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -12,11 +15,22 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
     )
-    ->withMiddleware(function (Middleware $middleware): void {
-        //
+    ->withMiddleware(function (Middleware $middleware) {
+        $middleware->alias([
+            'active.user' => EnsureActiveUser::class,
+            'log.activity' => LogUserActivity::class,
+            'workspace' => EnsureWorkspaceAccess::class,
+            'administrator' => EnsureAdministrator::class,
+        ]);
+
+        $middleware->web(append: [
+            LogUserActivity::class,
+        ]);
+
+        $middleware->api(append: [
+            LogUserActivity::class,
+        ]);
     })
-    ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->shouldRenderJsonWhen(
-            fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
-        );
+    ->withExceptions(function (Exceptions $exceptions) {
+        //
     })->create();
