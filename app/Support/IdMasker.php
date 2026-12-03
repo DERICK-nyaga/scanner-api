@@ -27,7 +27,7 @@ class IdMasker
 
     public static function encode(int|string $id): string
     {
-        if (!is_numeric($id) || (int) $id < 0) {
+        if (! is_numeric($id) || (int) $id < 0) {
             throw new \InvalidArgumentException('IdMasker::encode expects a non-negative integer ID.');
         }
 
@@ -62,5 +62,18 @@ class IdMasker
         }
 
         return $id;
+    }
+
+    public static function maskStationIdsInPath(?string $path): ?string
+    {
+        if ($path === null || $path === '') {
+            return $path;
+        }
+
+        return preg_replace_callback(
+            '~(?<=/stations/)([0-9]+)(?=/|$)~',
+            static fn (array $matches): string => self::encode($matches[1]),
+            $path,
+        );
     }
 }
