@@ -59,7 +59,7 @@
                 <h3 class="text-sm font-bold text-slate-900">Returns & OTP Portal</h3>
                 <p class="text-xs text-slate-500 mt-1 leading-relaxed">Manage packages returning to Jumia network, assign pickup agents, and verify OTP codes.</p>
             </div>
-            <a href="{{ route('admin.returns') }}" class="mt-6 w-full bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-semibold py-2 px-3 rounded-lg text-center transition flex items-center justify-center gap-1.5">
+            <a href="{{ route('operations.returns.index') }}" class="mt-6 w-full bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-semibold py-2 px-3 rounded-lg text-center transition flex items-center justify-center gap-1.5">
                 <span>Open Returns Portal</span>
                 <i class="fa-solid fa-arrow-right text-[10px]"></i>
             </a>
@@ -89,7 +89,7 @@
                 <h3 class="text-sm font-bold text-slate-900">Delivery Notes / Waybills</h3>
                 <p class="text-xs text-slate-500 mt-1 leading-relaxed">Upload and review scanned waybills and proofs of dispatch for station packages.</p>
             </div>
-            <a href="{{ route('admin.delivery-notes.index') }}" class="mt-6 w-full bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white text-xs font-semibold py-2 px-3 rounded-lg text-center transition flex items-center justify-center gap-1.5">
+            <a href="{{ route('operations.delivery-notes.index') }}" class="mt-6 w-full bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white text-xs font-semibold py-2 px-3 rounded-lg text-center transition flex items-center justify-center gap-1.5">
                 <span>View Delivery Notes</span>
                 <i class="fa-solid fa-arrow-right text-[10px]"></i>
             </a>
