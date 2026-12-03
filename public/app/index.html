@@ -12,20 +12,33 @@
 <body class="bg-slate-50 text-slate-900 font-sans antialiased">
     <div id="app"></div>
 
-    <!-- Vue 3 and Html5Qrcode libraries -->
-    <script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
-    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-    <script src="/app/app.js"></script>
-
-    <!-- Service Worker Registration -->
+    <!-- Load application code only after the server confirms an active login session. -->
     <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/app/sw.js')
-            .then(() => console.log('Service Worker Registered'))
-            .catch((err) => console.log('Service Worker Failed', err));
-        });
-      }
+      fetch('/api/user-context', { credentials: 'same-origin', headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+        .then((response) => {
+          if (!response.ok) throw new Error('login-required')
+          return response.json()
+        })
+        .then((context) => {
+          window.LaravelUser = context
+          window.userAssignedStationId = ['admin', 'superadmin'].includes(String(context.role || '').toLowerCase()) ? null : context.station_id
+          const loadScript = (src) => new Promise((resolve, reject) => {
+            const script = document.createElement('script')
+            script.src = src
+            script.onload = resolve
+            script.onerror = reject
+            document.body.appendChild(script)
+          })
+          return loadScript('https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js')
+            .then(() => loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js'))
+            .then(() => loadScript('/app/app.js'))
+        })
+        .then(() => {
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/app/sw.js').catch(() => {})
+          }
+        })
+        .catch(() => { window.location.replace('/login') })
     </script>
 </body>
 </html>
