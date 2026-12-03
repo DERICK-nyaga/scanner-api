@@ -28,19 +28,20 @@
         </h3>
         <p class="text-xs text-slate-500 mb-6">Accepted formats include PDF scans, PNG, JPG, or JPEG up to 5MB.</p>
 
-        <form action="{{ route('admin.delivery-notes.store') }}" method="POST" enctype="multipart/form-data" class="space-y-4">
+        <form action="{{ route('operations.delivery-notes.store') }}" method="POST" enctype="multipart/form-data" class="space-y-4">
             @csrf
             <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
                 
                 <!-- Station Selection -->
                 <div class="md:col-span-3">
                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1.5">Select Station</label>
-                    <select name="station_id" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" required>
+                    <select name="station_id" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" required @disabled($assignedStationId !== null)>
                         <option value="" disabled selected>Select station...</option>
                         @foreach($stations as $station)
-                            <option value="{{ $station->id }}">{{ $station->unique_identifier }}</option>
+                            <option value="{{ $station->id }}" @selected($assignedStationId === (int) $station->id)>{{ $station->unique_identifier }}</option>
                         @endforeach
                     </select>
+                    @if($assignedStationId !== null)<input type="hidden" name="station_id" value="{{ $assignedStationId }}">@endif
                 </div>
 
                 <!-- Type Selection (Forward / Reverse) -->
