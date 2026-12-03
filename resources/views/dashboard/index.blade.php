@@ -97,10 +97,10 @@
                         </p>
                     </div>
                     <div class="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
-                        <a href="{{ route('admin.incoming.create') }}" class="flex-1 text-center py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl transition">
+                        <a href="{{ route('operations.incoming.create') }}" class="flex-1 text-center py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl transition">
                             + Scan Incoming
                         </a>
-                        <a href="{{ route('admin.incoming.index') }}" class="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition">
+                        <a href="{{ route('operations.incoming.index') }}" class="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition">
                             Archive
                         </a>
                     </div>
@@ -118,10 +118,10 @@
                         </p>
                     </div>
                     <div class="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
-                        <a href="{{ route('admin.returns.create') }}" class="flex-1 text-center py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl transition">
+                        <a href="{{ route('operations.returns.create') }}" class="flex-1 text-center py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl transition">
                             + Batch Returns
                         </a>
-                        <a href="{{ route('admin.returns') }}" class="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition">
+                        <a href="{{ route('operations.returns.index') }}" class="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition">
                             Returns List
                         </a>
                     </div>
@@ -139,7 +139,7 @@
                         </p>
                     </div>
                     <div class="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
-                        <a href="{{ route('admin.delivery-notes.index') }}" class="w-full text-center py-2.5 px-3 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-xl transition">
+                        <a href="{{ route('operations.delivery-notes.index') }}" class="w-full text-center py-2.5 px-3 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-xl transition">
                             Manage Waybills &rarr;
                         </a>
                     </div>
