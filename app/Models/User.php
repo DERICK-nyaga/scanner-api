@@ -17,7 +17,7 @@ class User extends Authenticatable
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable;
 
-        protected $fillable = [
+    protected $fillable = [
         'name',
         'email',
         'password',
@@ -37,9 +37,9 @@ class User extends Authenticatable
      *
      * @return array<string, string>
      */
-
     protected $casts = [
         'email_verified_at' => 'datetime',
+        'access_expires_at' => 'datetime',
         'is_active' => 'boolean',
         'revoked_at' => 'datetime',
         'current_station_id' => 'integer',
