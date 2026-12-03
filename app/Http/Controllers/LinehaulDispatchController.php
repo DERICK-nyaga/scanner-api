@@ -2,26 +2,29 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
+use App\Mail\LinehaulDispatchSummaryMail;
+use App\Models\LinehaulCompany;
 use App\Models\LinehaulDispatch;
 use App\Models\ReturnedPackage;
 use App\Models\SmsNotification;
 use App\Models\Station;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Mail;
-use App\Mail\LinehaulDispatchSummaryMail;
+use App\Models\User;
+use App\Support\NotificationSimulator;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 
 class LinehaulDispatchController extends Controller
 {
-
     /**
      * Display a listing of registered linehaul companies.
      */
     public function indexLinehauls()
     {
-        $companies = \App\Models\LinehaulCompany::latest()->get();
+        $companies = LinehaulCompany::latest()->get();
+
         return view('admin.linehauls.index', compact('companies'));
     }
 
@@ -39,12 +42,12 @@ class LinehaulDispatchController extends Controller
     public function storeLinehaul(Request $request)
     {
         $validated = $request->validate([
-            'name'  => 'required|string|unique:linehaul_companies,name',
+            'name' => 'required|string|unique:linehaul_companies,name',
             'email' => 'required|email|max:255',
             'phone' => 'nullable|string|max:20',
         ]);
 
-        \App\Models\LinehaulCompany::create($validated);
+        LinehaulCompany::create($validated);
 
         return back()->with('success', 'Linehaul courier partner registered successfully.');
     }
@@ -62,8 +65,8 @@ class LinehaulDispatchController extends Controller
             'handoverPhone' => 'required|string|min:10',
         ]);
 
-        $otp = sprintf("%06d", mt_rand(100000, 999999));
-        $refNo = 'LH-' . date('Ymd') . '-' . rand(1000, 9999);
+        $otp = sprintf('%06d', mt_rand(100000, 999999));
+        $refNo = 'LH-'.date('Ymd').'-'.rand(1000, 9999);
 
         // 1. Create Linehaul Dispatch Record
         $dispatch = LinehaulDispatch::create([
@@ -87,24 +90,34 @@ class LinehaulDispatchController extends Controller
         }
 
         // 3. Dispatch SMS via Africa's Talking API
-        $this->sendSmsNotification(
-            $validated['handoverPhone'], 
-            $validated['handoverName'], 
-            $otp, 
-            count($validated['scannedPackages']), 
+        $otpSimulated = $this->sendSmsNotification(
+            $validated['handoverPhone'],
+            $validated['handoverName'],
+            $otp,
+            count($validated['scannedPackages']),
             $refNo
         );
 
         // 4. Dispatch Background Summary Email to Linehaul Company
-        try {
-            Mail::to($validated['linehaulEmail'])->queue(new LinehaulDispatchSummaryMail($dispatch, $validated['scannedPackages']));
-        } catch (\Exception $e) {
-            Log::error('Linehaul Summary Email Queue Failed: ' . $e->getMessage());
+        if (NotificationSimulator::isEnabled()) {
+            NotificationSimulator::logEmail(
+                $validated['linehaulEmail'],
+                "Linehaul dispatch summary {$refNo}",
+                "Dispatch {$refNo} for {$validated['linehaulCompany']}\nPackages:\n- ".implode("\n- ", $validated['scannedPackages'])
+            );
+        } else {
+            try {
+                Mail::to($validated['linehaulEmail'])->queue(new LinehaulDispatchSummaryMail($dispatch, $validated['scannedPackages']));
+            } catch (\Exception $e) {
+                Log::error('Linehaul Summary Email Queue Failed: '.$e->getMessage());
+            }
         }
 
         return response()->json([
             'status' => 'success',
-            'message' => 'Handover saved successfully! OTP sent via SMS and summary emailed to ' . $validated['linehaulCompany']
+            'message' => $otpSimulated
+                ? 'Handover saved. OTP and email summary written to storage/logs/laravel.log.'
+                : 'Handover saved successfully! OTP sent via SMS and summary emailed to '.$validated['linehaulCompany'],
         ]);
     }
 
@@ -114,16 +127,19 @@ class LinehaulDispatchController extends Controller
     public function storeBatchReturnPackages(Request $request)
     {
         $validated = $request->validate([
-            'station'            => 'required|string', 
-            'linehaul_id'        => 'required|string',
-            'courier_email'      => 'required|email',
-            'courier_phone'      => 'required|string|max:20',
-            'tracking_numbers'   => 'required|array|min:1',
+            'station' => 'required|string',
+            'linehaul_id' => 'required|string',
+            'courier_email' => 'required|email',
+            'courier_phone' => 'required|string|max:20',
+            'tracking_numbers' => 'required|array|min:1',
             'tracking_numbers.*' => 'required|string|max:255',
         ]);
 
-        $stationId = Auth::user()->station_id ?? (Auth::user()->id ?? 1);
-        
+        $authenticatedUser = Auth::user();
+        $stationId = $authenticatedUser instanceof User
+            ? (int) $authenticatedUser->current_station_id
+            : (int) ($authenticatedUser?->id ?? 0);
+
         if (Auth::user()->role === 'superadmin' || Auth::user()->role === 'admin') {
             $matchedStation = Station::where('email', $validated['station'])->first();
             if ($matchedStation) {
@@ -139,11 +155,11 @@ class LinehaulDispatchController extends Controller
                 ->where('status', '!=', 'Returned to Jumia Network')
                 ->first();
 
-            if (!$existing) {
+            if (! $existing) {
                 ReturnedPackage::create([
-                    'station_id'    => $stationId,
-                    'package_code'  => $trackingNumber,
-                    'scanned_at'    => now(),
+                    'station_id' => $stationId,
+                    'package_code' => $trackingNumber,
+                    'scanned_at' => now(),
                 ]);
 
                 $loggedPackagesList[] = $trackingNumber;
@@ -156,32 +172,39 @@ class LinehaulDispatchController extends Controller
             $packagesSummary = implode(', ', $loggedPackagesList);
             $smsMessage = "Jumia Handover Batch: {$savedCount} packages handed to {$validated['linehaul_id']}. Trackings: {$packagesSummary}";
 
+            $smsSimulated = NotificationSimulator::logSms($validated['courier_phone'], $smsMessage);
             SmsNotification::create([
-                'station_id'      => $stationId,
+                'station_id' => $stationId,
                 'recipient_phone' => $validated['courier_phone'],
                 'message_content' => $smsMessage,
-                'status'          => 'sent'
+                'status' => $smsSimulated ? 'logged' : 'sent',
             ]);
 
             // 2. Email Linehaul Courier
             try {
-                Mail::raw(
-                    "Hello {$validated['linehaul_id']} team,\n\nA new batch of {$savedCount} return packages has been dispatched from station: {$validated['station']}.\n\nPackages List:\n- " . implode("\n- ", $loggedPackagesList) . "\n\nPlease confirm receipt.\n\nRegards,\nJumia Station Logistics",
-                    function ($message) use ($validated, $savedCount) {
-                        $message->to($validated['courier_email'])
-                                ->subject("Jumia Return Packages Handover Batch - {$savedCount} Items");
-                    }
+                NotificationSimulator::email(
+                    $validated['courier_email'],
+                    "Jumia Return Packages Handover Batch - {$savedCount} Items",
+                    "Hello {$validated['linehaul_id']} team,\n\nA new batch of {$savedCount} return packages has been dispatched from station: {$validated['station']}.\n\nPackages List:\n- ".implode("\n- ", $loggedPackagesList)."\n\nPlease confirm receipt.\n\nRegards,\nJumia Station Logistics"
                 );
             } catch (\Exception $e) {
-                Log::error("Failed to send linehaul batch email: " . $e->getMessage());
+                Log::error('Failed to send linehaul batch email: '.$e->getMessage());
             }
         }
 
-        return back()->with('success', "Successfully saved {$savedCount} return package(s) in batch, dispatched SMS to driver, and emailed {$validated['courier_email']}.");
+        $message = NotificationSimulator::isEnabled()
+            ? "Saved {$savedCount} return package(s). SMS and email details were logged to storage/logs/laravel.log."
+            : "Successfully saved {$savedCount} return package(s) in batch, dispatched SMS to driver, and emailed {$validated['courier_email']}.";
+
+        return back()->with('success', $message);
     }
 
-    private function sendSmsNotification($phone, $name, $otp, $count, $ref)
+    private function sendSmsNotification($phone, $name, $otp, $count, $ref): bool
     {
+        if (NotificationSimulator::logOtp('linehaul dispatch', (string) $phone, $otp)) {
+            return true;
+        }
+
         $formattedPhone = preg_replace('/^0/', '+254', $phone);
         $message = "Hello {$name}, {$count} return packages (Ref: {$ref}) handed over to you. Verification OTP: {$otp}. Please provide this code to complete dispatch.";
 
@@ -195,8 +218,10 @@ class LinehaulDispatchController extends Controller
                 'message' => $message,
             ]);
         } catch (\Exception $e) {
-            Log::error('SMS Handover Dispatch Failed: ' . $e->getMessage());
+            Log::error('SMS Handover Dispatch Failed: '.$e->getMessage());
         }
+
+        return false;
     }
 
     public function verifyOtp(Request $request, $id)
@@ -210,13 +235,13 @@ class LinehaulDispatchController extends Controller
 
             return response()->json([
                 'status' => 'success',
-                'message' => 'OTP verified successfully. Linehaul dispatch completed.'
+                'message' => 'OTP verified successfully. Linehaul dispatch completed.',
             ]);
         }
 
         return response()->json([
             'status' => 'error',
-            'message' => 'Invalid OTP code provided.'
+            'message' => 'Invalid OTP code provided.',
         ], 400);
     }
 
@@ -231,7 +256,7 @@ class LinehaulDispatchController extends Controller
             ['name' => 'Fargo Courier', 'email' => 'dispatch@fargocourier.co.ke'],
             ['name' => 'Wells Fargo Courier', 'email' => 'ops@wellsfargo.co.ke'],
             ['name' => 'Speedball Courier', 'email' => 'returns@speedballcourier.com'],
-            ['name' => 'Custom / Other', 'email' => '']
+            ['name' => 'Custom / Other', 'email' => ''],
         ]);
     }
 }
