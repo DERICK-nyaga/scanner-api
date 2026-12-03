@@ -53,6 +53,12 @@ return [
             'lock_path' => storage_path('framework/cache/locks'),
         ],
 
+        'guest_access' => [
+            'driver' => 'file',
+            'path' => storage_path('framework/cache/guest-access'),
+            'lock_path' => storage_path('framework/cache/guest-access/locks'),
+        ],
+
         'storage' => [
             'driver' => 'storage',
             'disk' => env('CACHE_STORAGE_DISK'),
