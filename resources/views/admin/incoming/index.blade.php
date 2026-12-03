@@ -13,7 +13,7 @@
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Review, filter, and track inbound deliveries and linehaul intake records.</p>
         </div>
         <div class="flex items-center gap-3">
-            <a href="{{ route('admin.incoming.create') }}" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-sm">
+            <a href="{{ route('operations.incoming.create') }}" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-sm">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4z"/></svg>
                 <span>New Inbound Intake</span>
             </a>
@@ -33,7 +33,7 @@
 
     <!-- FILTER & SEARCH BAR CARD -->
     <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-6">
-        <form method="GET" action="{{ route('admin.incoming.index') }}" class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+        <form method="GET" action="{{ route('operations.incoming.index') }}" class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
             
             <!-- Station Filter -->
             <div class="md:col-span-4">
@@ -57,7 +57,7 @@
                 <button type="submit" class="flex-1 bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white font-medium py-2.5 px-4 rounded-xl text-xs transition shadow-sm">
                     Filter
                 </button>
-                <a href="{{ route('admin.incoming.index') }}" class="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium py-2.5 px-3 rounded-xl text-xs transition flex items-center justify-center" title="Reset">
+                <a href="{{ route('operations.incoming.index') }}" class="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium py-2.5 px-3 rounded-xl text-xs transition flex items-center justify-center" title="Reset">
                     ↺
                 </a>
             </div>
