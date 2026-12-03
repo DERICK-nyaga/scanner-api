@@ -1156,3 +1156,4 @@ class AdminController extends Controller
         return response()->json(['message' => 'Audit log locked & published successfully.', 'published' => $published]);
     }
 }
+#completed
