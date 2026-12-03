@@ -70,8 +70,15 @@ createApp({
     const rows = ref([])
     const masterList = ref(savedMaster)
     const settings = ref(savedSettings)
-    const currentStationId = ref(localStorage.getItem('active_station_id') || '')
+    const canSelectStation = ref(['admin', 'superadmin'].includes(String(window.LaravelUser?.role || '').toLowerCase()))
+    window.userAssignedStationId = canSelectStation.value ? null : window.LaravelUser?.station_id || null
+    const initialStationId = window.LaravelUser?.station_id || localStorage.getItem('active_station_id') || ''
+    const currentStationId = ref(String(initialStationId || ''))
     const stationsList = ref([])
+    const selectedStationName = computed(() => {
+      const selected = stationsList.value.find(station => String(station.id) === String(currentStationId.value))
+      return selected?.name || selected?.unique_identifier || ''
+    })
     const mode = ref(null)
     const typed = ref('')
     const lastScan = ref('')
@@ -177,15 +184,30 @@ createApp({
 
     async function fetchStations() {
       try {
+        const contextResponse = await fetch('/api/user-context', { headers: getTelemetryHeaders() })
+        if (contextResponse.ok) {
+          const context = await contextResponse.json()
+          const role = String(context.role || '').toLowerCase()
+          canSelectStation.value = ['admin', 'superadmin'].includes(role)
+          window.userAssignedStationId = canSelectStation.value ? null : (context.station_id || null)
+          if (window.userAssignedStationId) {
+            currentStationId.value = String(window.userAssignedStationId)
+            localStorage.setItem('active_station_id', currentStationId.value)
+          } else if (!currentStationId.value && context.station_id) {
+            currentStationId.value = String(context.station_id)
+            localStorage.setItem('active_station_id', currentStationId.value)
+          }
+        }
         const res = await fetch('/api/admin/stations', { headers: getTelemetryHeaders() })
         if (res.ok) {
           const data = await res.json()
           stationsList.value = data
+          window.activeStationId = currentStationId.value || window.userAssignedStationId || null
           if (currentStationId.value) {
             const exists = data.some(s => String(s.id) === String(currentStationId.value))
             if (exists) {
-              await fetchServerScans()
               await loadStationDetails(currentStationId.value)
+              await fetchServerScans()
               flushOutbox()
             } else {
               currentStationId.value = ''
@@ -208,22 +230,6 @@ createApp({
     async function fetchServerScans() {
       if (!currentStationId.value) return
       try {
-        const stationRes = await fetch(`/api/admin/stations/${currentStationId.value}/details`, { headers: getTelemetryHeaders() }).catch(() => null)
-        if (stationRes && stationRes.ok) {
-          const stationData = await stationRes.json()
-
-          if (stationData.station && typeof stationData.station.disable_manual !== 'undefined') {
-            settings.value.disableManual = Boolean(stationData.station.disable_manual)
-          }
-
-          const activeMaster = (stationData.master_list || []).map(m => {
-            const initialAging = Number(m.aging || 0)
-            return { ...m, arrival_date: m.arrival_date || new Date(Date.now() - initialAging * 86400000).toISOString() }
-          })
-          masterList.value = activeMaster
-          try { localStorage.setItem(MASTER_KEY, JSON.stringify(activeMaster)) } catch {}
-        }
-
         const res = await fetch(`/api/scans?station_id=${currentStationId.value}`, { headers: getTelemetryHeaders() })
         if (res.ok) {
           const data = await res.json()
@@ -359,8 +365,15 @@ createApp({
 
     async function switchStation(id) {
       if (!id) return
+      if (window.userAssignedStationId && String(id) !== String(window.userAssignedStationId)) {
+        currentStationId.value = String(window.userAssignedStationId)
+        localStorage.setItem('active_station_id', currentStationId.value)
+        setStatus('Your account is assigned to one station only.', 'error')
+        return
+      }
       currentStationId.value = id
       localStorage.setItem('active_station_id', id)
+      window.activeStationId = String(id)
       rows.value = []
       masterList.value = []
       try { localStorage.removeItem(MASTER_KEY) } catch {}
@@ -752,7 +765,7 @@ createApp({
     }
 
     return {
-      currentStationId, stationsList, switchStation,
+      currentStationId, stationsList, switchStation, canSelectStation, selectedStationName,
       rows, masterList, settings, unifiedRows, missingItems,
       mode, openMode, closeMode, typed, saveTyped,
       lastScan, sessionCount, statusMsg,
@@ -808,7 +821,10 @@ createApp({
               Dashboard
             </a>
 
-            <div class="relative flex-1 md:flex-none">
+            <div v-if="!canSelectStation" class="flex-1 md:flex-none min-w-48 rounded-xl border border-teal-400/30 bg-slate-950/50 px-3.5 py-2 text-sm font-semibold text-white" aria-label="Assigned station">
+              {{ selectedStationName || 'Loading assigned station...' }}
+            </div>
+            <div v-else class="relative flex-1 md:flex-none">
               <select v-model="currentStationId" @change="switchStation(currentStationId)" class="w-full md:w-72 appearance-none bg-slate-950/50 hover:bg-slate-950/70 text-white border border-teal-400/30 rounded-xl pl-3.5 pr-9 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-teal-400 transition cursor-pointer shadow-inner">
                 <option value="" disabled class="bg-slate-900 text-slate-400">Select Active Station...</option>
                 <option v-for="s in stationsList" :value="s.id" :key="s.id" class="bg-slate-900 text-white">
