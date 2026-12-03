@@ -46,7 +46,7 @@
             @endif
 
             <!-- Main Form (Submits Batch Array) -->
-            <form action="{{ route('admin.incoming.store') }}" method="POST" class="space-y-5 w-full" id="batchIncomingForm">
+            <form action="{{ route('operations.incoming.store') }}" method="POST" class="space-y-5 w-full" id="batchIncomingForm">
                 @csrf
 
                 <!-- Metadata Grid -->
@@ -56,16 +56,16 @@
                         <label for="station" class="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
                             Station <span class="text-slate-400 font-normal lowercase">(optional)</span>
                         </label>
-                        <select class="w-full px-3 sm:px-4 py-2.5 sm:py-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none transition-all" name="station" id="station">
-                            <option value="" class="bg-white dark:bg-slate-900 text-slate-400">-- Select Hub Station --</option>
+                        <select class="w-full px-3 sm:px-4 py-2.5 sm:py-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none transition-all" name="station" id="station" @disabled(! $isPrivileged)>
+                            @if($isPrivileged)<option value="" class="bg-white dark:bg-slate-900 text-slate-400">-- Select Hub Station --</option>@endif
                             @foreach($stations ?? [] as $st)
-                                <option value="{{ $st->name }}" {{ old('station') == $st->name ? 'selected' : '' }} class="bg-white dark:bg-slate-900 text-slate-900 dark:text-white py-2">
+                                <option value="{{ $st->name }}" {{ (!$isPrivileged || old('station') == $st->name) ? 'selected' : '' }} class="bg-white dark:bg-slate-900 text-slate-900 dark:text-white py-2">
                                     {{ $st->name }}
                                 </option>
                             @endforeach
                         </select>
                         <p class="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            Logged in as: <span class="font-semibold text-indigo-600 dark:text-indigo-400">System Admin</span> (Superadmin)
+                            Logged in for station: <span class="font-semibold text-indigo-600 dark:text-indigo-400">{{ auth()->user()->name ?? auth()->user()->email }}</span>
                         </p>
                     </div>
 
