@@ -39,11 +39,13 @@
     <!-- Global Dynamic User Context for Vue / PWA -->
     <script>
         window.LaravelUser = {
-            id: "{{ session('user_id', '') }}",
-            name: "{{ session('user_name', '') }}",
-            role: "{{ session('user_role', '') }}",
-            station_id: "{{ session('station_id', '') }}"
+            id: @json(auth()->id()),
+            name: @json(auth()->user()?->name),
+            role: @json(auth()->user()?->role),
+            station_id: @json(auth()->user() instanceof \App\Models\User ? auth()->user()->current_station_id : (auth()->user() instanceof \App\Models\Station ? auth()->user()->id : null))
         };
+        window.userAssignedStationId = window.LaravelUser.station_id;
+        window.activeStationId = window.LaravelUser.station_id;
     </script>
 
     <style>
@@ -56,11 +58,13 @@
     @stack('styles')
 </head>
 <body class="bg-slate-50 font-sans text-slate-800 antialiased min-h-screen flex flex-col">
+    @php($layoutAccount = auth()->user())
 
     <!-- APP CONTAINER -->
     <div id="app" class="flex-1 flex flex-col">
 
-        <!-- TOP NAVIGATION BAR (ALWAYS VISIBLE) -->
+        @unless(request()->routeIs('invite.required'))
+        <!-- TOP NAVIGATION BAR -->
         <header class="bg-slate-900 text-white sticky top-0 z-30 shadow-md">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
                 
@@ -72,7 +76,9 @@
                     <div>
                         <div class="flex items-center gap-2">
                             {{-- <a href="{{ route('admin.dashboard') }}" class="font-bold tracking-tight text-white text-base hover:text-hub-300 transition">pickuphub.xyz</a> --}}
-                            @if(session('station_name'))
+                            @if($layoutAccount instanceof \App\Models\Station)
+                                <span class="hidden sm:inline-block bg-slate-800 text-slate-300 text-[11px] px-2 py-0.5 rounded border border-slate-700 font-medium">{{ $layoutAccount->name }}</span>
+                            @elseif(session('station_name'))
                                 <span class="hidden sm:inline-block bg-slate-800 text-slate-300 text-[11px] px-2 py-0.5 rounded border border-slate-700 font-medium">{{ session('station_name') }}</span>
                             @endif
                         </div>
@@ -83,9 +89,13 @@
                 <!-- Navigation Links & User Profile Actions -->
                 <div class="flex items-center space-x-6">
                     <nav class="hidden md:flex items-center space-x-4 text-xs font-medium text-slate-300">
-                        @unless(request()->routeIs('dashboard.index'))
+                        @if($layoutAccount && in_array($layoutAccount->role, ['admin', 'superadmin'], true) && !request()->routeIs('dashboard.index'))
                             <a href="{{ route('admin.stations.index') }}" class="hover:text-white transition">View Stations</a>
-                        @endunless
+                        @endif
+
+                        @if($layoutAccount && in_array($layoutAccount->role, ['admin', 'superadmin'], true) && request()->is('admin', 'admin/*') && !request()->routeIs('admin.delivery-notes.*', 'admin.incoming.*', 'admin.returns*'))
+                            <a href="{{ route('admin.activity-logs') }}" class="hover:text-white transition">Access &amp; Activity Logs</a>
+                        @endif
 
                         @if(request()->routeIs('admin.dashboard'))
                             <a href="{{ route('admin.dashboard') }}" class="hover:text-white transition">Admin Dashboard</a>
@@ -94,15 +104,15 @@
                         <a href="/app/" class="hover:text-white transition">Scanner PWA</a>
                     </nav>
 
-                    @if(session('user_email'))
+                    @if($layoutAccount)
                     <div class="flex items-center space-x-3 border-l border-slate-700 pl-4">
                         <div class="text-right hidden sm:block">
                             <div class="text-xs font-medium text-slate-200">
-                                {{ session('user_email') }}
+                                {{ $layoutAccount->email }}
                             </div>
                             <div class="flex items-center justify-end gap-1.5 mt-0.5">
                                 <span class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-hub-500/20 text-hub-300 border border-hub-500/30 uppercase tracking-wider">
-                                    {{ session('user_role') }}
+                                    {{ $layoutAccount->role }}
                                 </span>
                             </div>
                         </div>
@@ -112,6 +122,7 @@
 
             </div>
         </header>
+        @endunless
 
         <!-- MAIN CONTENT CONTAINER -->
         <main class="flex-1 flex flex-col w-full">
@@ -167,6 +178,48 @@
         if (isStandalone) {
             reportPwa('standalone_launch');
         }
+    })();
+    </script>
+
+    <script>
+    (() => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        document.addEventListener('click', (event) => {
+            const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+            const control = target?.closest('a[href], button, [role="button"], select, input, [onclick], [tabindex]') || target;
+            if (!control || control === document.body || control === document.documentElement || control.dataset?.activityLog === 'off') return;
+
+            const label = (control.getAttribute('aria-label') || control.title || control.innerText || control.textContent || control.name || control.tagName)
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 120);
+            const href = control instanceof HTMLAnchorElement ? control.getAttribute('href') : '';
+            let safeHref = '';
+            if (href) {
+                try {
+                    const parsed = new URL(href, window.location.href);
+                    safeHref = parsed.origin === window.location.origin ? parsed.pathname : parsed.origin;
+                    if (safeHref.startsWith('/invite/')) safeHref = '/invite/[redacted]';
+                } catch (_) {}
+            }
+            const detail = `Clicked ${control.tagName.toLowerCase()} "${label}"${safeHref ? ` (${safeHref})` : ''}`.slice(0, 255);
+
+            fetch('/api/telemetry/action', {
+                method: 'POST',
+                keepalive: true,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-App-Display-Mode': window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true ? 'standalone' : 'browser',
+                    ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+                },
+                body: JSON.stringify({
+                    event_type: 'ui_click',
+                    action_summary: detail,
+                    station_id: window.activeStationId || window.userAssignedStationId || window.LaravelUser?.station_id || null,
+                }),
+            }).catch(() => {});
+        }, true);
     })();
     </script>
 
