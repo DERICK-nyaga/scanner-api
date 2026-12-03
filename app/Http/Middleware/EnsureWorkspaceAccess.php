@@ -2,6 +2,8 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Station;
+use App\Models\User;
 use App\Support\UnauthenticatedAccessLimiter;
 use Closure;
 use Illuminate\Http\Request;
@@ -19,6 +21,36 @@ class EnsureWorkspaceAccess
      */
     public function handle(Request $request, Closure $next): Response
     {
+        // TEMPORARY: Set LOCAL_PAGE_ACCESS_BYPASS=false to restore normal login requirements.
+        if (app()->environment('local') && config('app.local_page_access_bypass')) {
+            if (! Auth::guard('station')->check() && ! Auth::guard('web')->check()) {
+                $previewAdmin = User::query()
+                    ->whereIn('role', ['superadmin', 'admin'])
+                    ->where('is_active', true)
+                    ->whereNull('revoked_at')
+                    ->orderByRaw("CASE WHEN role = 'superadmin' THEN 0 ELSE 1 END")
+                    ->first();
+
+                if ($previewAdmin) {
+                    Auth::guard('web')->login($previewAdmin);
+                } else {
+                    $previewStation = Station::query()
+                        ->whereIn('role', ['superadmin', 'admin'])
+                        ->where('is_active', true)
+                        ->whereNull('revoked_at')
+                        ->orderByRaw("CASE WHEN role = 'superadmin' THEN 0 ELSE 1 END")
+                        ->first();
+
+                    abort_if(! $previewStation, 503, 'Create an active admin account to use local page preview.');
+                    Auth::guard('station')->login($previewStation);
+                }
+            }
+
+            Auth::shouldUse(Auth::guard('station')->check() ? 'station' : 'web');
+
+            return $next($request);
+        }
+
         if ($this->guestAccessLimiter->isDeviceBlacklisted($request)) {
             $this->guestAccessLimiter->logBlacklistedDeviceRequest($request);
 

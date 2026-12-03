@@ -41,6 +41,9 @@ return [
 
     'debug' => (bool) env('APP_DEBUG', false),
 
+    // Temporary local-only page preview. Keep disabled outside local development.
+    'local_page_access_bypass' => (bool) env('LOCAL_PAGE_ACCESS_BYPASS', false),
+
     /*
     |--------------------------------------------------------------------------
     | Application URL
