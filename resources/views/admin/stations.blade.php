@@ -24,6 +24,18 @@
         </div>
     </div>
 
+    @if(session('success'))
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800" role="status">
+            {{ session('success') }}
+        </div>
+    @endif
+
+    @if(session('create_station_error'))
+        <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800" role="alert">
+            {{ session('create_station_error') }}
+        </div>
+    @endif
+
     <!-- BULK SELECTION ACTION BAR -->
     <div id="bulkActionBar" class="hidden bg-slate-900 text-white p-4 rounded-2xl shadow-lg border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 transition-all duration-200">
         <div class="flex items-center gap-3">
@@ -236,7 +248,7 @@
 </div>
 
 <!-- Create Modal (Tailwind Modal) -->
-<div id="createStationModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+<div id="createStationModal" class="fixed inset-0 z-50 items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm {{ $errors->createStation->any() ? 'flex' : 'hidden' }}">
     <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden text-left">
         <div class="bg-slate-900 text-white p-5 flex justify-between items-center">
             <h3 class="text-sm font-bold flex items-center gap-2">
@@ -249,17 +261,27 @@
 
         <form action="{{ route('admin.stations.store') }}" method="POST" class="p-6 space-y-4">
             @csrf
+            @if($errors->createStation->any())
+                <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
+                    <p class="font-semibold">Station was not created. Correct the following fields and try again:</p>
+                    <ul class="mt-2 list-disc space-y-1 pl-5">
+                        @foreach($errors->createStation->all() as $error)
+                            <li>{{ $error }}</li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Unique Identifier</label>
-                <input type="text" name="unique_identifier" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="KE-3PL-Flexcom Cheptiret-Station" required>
+                <input type="text" name="unique_identifier" value="{{ old('unique_identifier') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="KE-3PL-Flexcom Cheptiret-Station" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Station Name</label>
-                <input type="text" name="name" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="Cheptiret Station" required>
+                <input type="text" name="name" value="{{ old('name') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="Cheptiret Station" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Email</label>
-                <input type="email" name="email" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="cheptiret@station.com" required>
+                <input type="email" name="email" value="{{ old('email') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="cheptiret@station.com" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Password</label>
@@ -268,9 +290,9 @@
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Role</label>
                 <select name="role" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" required>
-                    <option value="admin">Admin</option>
-                    <option value="user">User</option>
-                    <option value="superadmin">Superadmin</option>
+                    <option value="admin" @selected(old('role', 'user') === 'admin')>Admin</option>
+                    <option value="user" @selected(old('role', 'user') === 'user')>User</option>
+                    <option value="superadmin" @selected(old('role', 'user') === 'superadmin')>Superadmin</option>
                 </select>
             </div>
 
@@ -285,10 +307,14 @@
 <!-- Modal Control & Bulk Selection Script -->
 <script>
     function openModal(modalId) {
-        document.getElementById(modalId).classList.remove('hidden');
+        const modal = document.getElementById(modalId);
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
     }
     function closeModal(modalId) {
-        document.getElementById(modalId).classList.add('hidden');
+        const modal = document.getElementById(modalId);
+        modal.classList.remove('flex');
+        modal.classList.add('hidden');
     }
 
     document.addEventListener('DOMContentLoaded', () => {
