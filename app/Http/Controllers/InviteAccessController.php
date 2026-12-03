@@ -3,8 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\AccessInvite;
+use App\Models\Station;
 use App\Models\User;
 use App\Support\ActivityRecorder;
+use App\Support\IdMasker;
+use App\Support\NotificationSimulator;
+use App\Support\UnauthenticatedAccessLimiter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -12,8 +16,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Mail;
 
 class InviteAccessController extends Controller
 {
@@ -35,15 +37,27 @@ class InviteAccessController extends Controller
         $user->forceFill(['role' => 'operator', 'remaining_access_days' => 0])->save();
 
         $url = $this->issueAccountLink($user, 'activation');
-        Mail::raw("Hello {$user->name},\n\nAn administrator created your PickUp Hub account for your assigned station. Click the link below to verify your email and activate your account. Your two-month access period starts when you open the link.\n\n{$url}\n\nThis link expires in 72 hours.", function ($message) use ($user) {
-            $message->to($user->email)->subject('Activate your PickUp Hub account');
-        });
+        $simulated = NotificationSimulator::email(
+            $user->email,
+            'Activate your PickUp Hub account',
+            "Hello {$user->name},\n\nAn administrator created your PickUp Hub account for your assigned station. Click the link below to verify your email and activate your account. Your two-month access period starts when you open the link.\n\n{$url}\n\nThis link expires in 72 hours."
+        );
 
-        return response()->json(['message' => 'Account created and activation link emailed.', 'user_id' => $user->id, 'invite_url' => $url], 201);
+        return response()->json([
+            'message' => $simulated ? 'Account created. Activation link logged to storage/logs/laravel.log.' : 'Account created and activation link emailed.',
+            'user_id' => $user->id,
+            'invite_url' => $url,
+        ], 201);
     }
 
     private function issueAccountLink(User $user, string $purpose): string
     {
+        AccessInvite::query()
+            ->where('user_id', $user->id)
+            ->whereNull('used_at')
+            ->whereNull('revoked_at')
+            ->update(['revoked_at' => now()]);
+
         $code = Str::random(64);
         $expiresAt = now()->addHours(72);
         $url = route('invite.redeem', ['code' => $code]);
@@ -80,7 +94,7 @@ class InviteAccessController extends Controller
         }
 
         foreach ($columns as $col) {
-            if (!in_array($col, ['id', 'label', 'invite_url', 'created_at', 'updated_at', 'expires_at'], true)) {
+            if (! in_array($col, ['id', 'label', 'invite_url', 'created_at', 'updated_at', 'expires_at'], true)) {
                 $type = Schema::getColumnType('access_invites', $col);
                 if (in_array($type, ['string', 'varchar', 'text'], true)) {
                     return $col;
@@ -96,7 +110,7 @@ class InviteAccessController extends Controller
         $updates = [];
 
         if (in_array('uses_count', $columns, true)) {
-            $targetUses = (!empty($invite->max_uses) && (int) $invite->max_uses > 0)
+            $targetUses = (! empty($invite->max_uses) && (int) $invite->max_uses > 0)
                 ? (int) $invite->max_uses
                 : 1;
             $updates['uses_count'] = max((int) ($invite->uses_count ?? 0), $targetUses);
@@ -106,7 +120,7 @@ class InviteAccessController extends Controller
             $updates['used_at'] = now();
         }
 
-        if (!empty($updates)) {
+        if (! empty($updates)) {
             $invite->forceFill($updates)->save();
         }
     }
@@ -124,9 +138,9 @@ class InviteAccessController extends Controller
         $lookupCol = $this->inviteLookupColumn();
         $columns = Schema::getColumnListing('access_invites');
 
-        $targetUser = !empty($validated['user_id'])
+        $targetUser = ! empty($validated['user_id'])
             ? User::find($validated['user_id'])
-            : (!empty($validated['label']) ? User::where('name', $validated['label'])->first() : null);
+            : (! empty($validated['label']) ? User::where('name', $validated['label'])->first() : null);
 
         $existingQuery = AccessInvite::query()
             ->where(function ($q) {
@@ -138,11 +152,11 @@ class InviteAccessController extends Controller
                 if (in_array('user_id', $columns, true)) {
                     $q->where('user_id', $targetUser->id);
                 }
-                if (!empty($validated['label']) && in_array('label', $columns, true)) {
+                if (! empty($validated['label']) && in_array('label', $columns, true)) {
                     $q->orWhere('label', $validated['label']);
                 }
             });
-        } elseif (!empty($validated['label']) && in_array('label', $columns, true)) {
+        } elseif (! empty($validated['label']) && in_array('label', $columns, true)) {
             $existingQuery->where('label', $validated['label']);
         }
 
@@ -152,7 +166,7 @@ class InviteAccessController extends Controller
             $existingCode = $existingInvite->{$lookupCol} ?? '';
             $existingUrl = (in_array('invite_url', $columns, true) && $existingInvite->invite_url)
                 ? $existingInvite->invite_url
-                : url('/invite/' . $existingCode);
+                : url('/invite/'.$existingCode);
 
             return response()->json([
                 'message' => 'This user already has an active access link. A second link cannot be issued.',
@@ -163,7 +177,7 @@ class InviteAccessController extends Controller
 
         $expiresAt = now()->addHours((int) ($validated['expires_in_hours'] ?? 72));
         $generatedCode = Str::random(40);
-        $inviteUrl = url('/invite/' . $generatedCode);
+        $inviteUrl = url('/invite/'.$generatedCode);
 
         $inviteData = [
             $lookupCol => $generatedCode,
@@ -204,7 +218,7 @@ class InviteAccessController extends Controller
                     $userUpdates[$col] = $val;
                 }
             }
-            if (!empty($userUpdates)) {
+            if (! empty($userUpdates)) {
                 $targetUser->forceFill($userUpdates)->save();
             }
         }
@@ -216,50 +230,92 @@ class InviteAccessController extends Controller
         ], 201);
     }
 
-    public function redeem(Request $request, string $code)
+    public function redeem(Request $request, string $code, UnauthenticatedAccessLimiter $guestAccessLimiter)
     {
+        if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
+            $guestAccessLimiter->logBlacklistedDeviceRequest($request);
+            $response = redirect()->route('invite.required')->with('status', 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');
+
+            return $guestAccessLimiter->withDeviceCookie($response, $request);
+        }
+
         $invite = AccessInvite::query()->where('token_hash', AccessInvite::hashCode($code))->first();
-        if (!$invite || $invite->revoked_at || $invite->used_at || $invite->expires_at?->isPast()) {
-            return redirect()->route('login')->with('status', 'This login link is invalid, expired, or has already been used.');
+        if (! $invite || $invite->revoked_at || $invite->used_at || $invite->expires_at?->isPast()) {
+            return redirect()->route('invite.required')->with('status', 'This login link is invalid, expired, or has already been used.');
         }
 
-        $user = User::query()->find($invite->user_id);
-        if (!$user) {
-            return redirect()->route('login')->with('status', 'The account for this link no longer exists.');
-        }
-
-        if ($invite->purpose === 'login') {
-            if (!$user->is_active || $user->revoked_at || !$user->access_expires_at || now()->greaterThanOrEqualTo($user->access_expires_at)) {
-                return redirect()->route('login')->with('status', 'Your account has expired or is inactive. Contact an administrator to reactivate it.');
+        if ($invite->purpose === 'station_reactivation') {
+            $station = Station::query()->find($invite->station_id);
+            if (! $station) {
+                return redirect()->route('invite.required')->with('status', 'The station account for this link no longer exists.');
             }
-        } else {
-            $remainingDays = max(0, (int) $user->remaining_access_days);
-            $user->forceFill([
+            if ($guestAccessLimiter->isEmailBlacklisted($station->email)) {
+                $request->session()->put('security_blocked_email', $station->email);
+                $guestAccessLimiter->logBlacklistedEmailRequest($request, $station->email);
+
+                return redirect()->route('invite.required')->with('status', 'This station email has been blocked after repeated security cooldowns. Contact an administrator to request review.');
+            }
+
+            $remainingDays = max(0, (int) $station->remaining_access_days);
+            $station->forceFill([
                 'is_active' => true,
                 'revoked_at' => null,
-                'email_verified_at' => $user->email_verified_at ?? now(),
-                'current_station_id' => $invite->station_id,
+                'email_verified_at' => now(),
                 'access_expires_at' => now()->addMonthsNoOverflow(2)->addDays($remainingDays),
                 'remaining_access_days' => 0,
+                'failed_login_attempts' => 0,
+                'login_cooloff_count' => 0,
+                'login_cooloff_until' => null,
                 'expiry_warning_sent_at' => null,
                 'expiry_notice_sent_at' => null,
             ])->save();
+
+            $invite->forceFill(['used_at' => now(), 'uses_count' => 1])->save();
+            Auth::guard('station')->logout();
+            Auth::guard('web')->logout();
+            $request->session()->forget(['login_expires_at', 'pending_login_email']);
+            $request->session()->regenerate();
+
+            return redirect()->route('login')->with('status', 'Your station email is verified and access is active. Request a login code to continue.');
         }
 
+        $user = User::query()->find($invite->user_id);
+        if (! $user) {
+            return redirect()->route('invite.required')->with('status', 'The account for this link no longer exists.');
+        }
+
+        if ($invite->purpose === 'login') {
+            $invite->forceFill(['used_at' => now(), 'uses_count' => max(1, (int) $invite->uses_count)])->save();
+
+            return redirect()->route('login')->with('status', 'Login links have been replaced with a one-time code. Request a code to sign in.');
+        }
+
+        $remainingDays = max(0, (int) $user->remaining_access_days);
+        $user->forceFill([
+            'is_active' => true,
+            'revoked_at' => null,
+            'email_verified_at' => $user->email_verified_at ?? now(),
+            'current_station_id' => $invite->station_id,
+            'access_expires_at' => now()->addMonthsNoOverflow(2)->addDays($remainingDays),
+            'remaining_access_days' => 0,
+            'expiry_warning_sent_at' => null,
+            'expiry_notice_sent_at' => null,
+        ])->save();
+
         $invite->forceFill(['used_at' => now(), 'uses_count' => 1])->save();
-        Auth::guard('web')->login($user, remember: false);
+        Auth::guard('station')->logout();
+        Auth::guard('web')->logout();
+        $request->session()->forget(['login_expires_at', 'pending_login_email']);
         $request->session()->regenerate();
-        $request->session()->put('login_expires_at', now()->addHours(5));
-        $user->forceFill(['last_seen_at' => now()])->save();
 
         ActivityRecorder::record(
-            eventType: $invite->purpose === 'login' ? 'login_link_used' : 'account_activated',
+            eventType: 'account_activated',
             user: $user,
             request: $request,
             stationId: $user->current_station_id,
         );
 
-        return redirect()->route('dashboard.index');
+        return redirect()->route('login')->with('status', 'Your email is verified and your account is active. Request a login code to continue.');
 
         // Legacy invite redemption retained below for reference; the one-time account link flow above always returns.
         $lookupCol = $this->inviteLookupColumn();
@@ -269,7 +325,7 @@ class InviteAccessController extends Controller
             ->where($lookupCol, $code)
             ->first();
 
-        if (!$invite) {
+        if (! $invite) {
             return redirect()
                 ->route('invite.required')
                 ->with('status', 'Invalid invite link.');
@@ -288,16 +344,16 @@ class InviteAccessController extends Controller
             ? User::find($invite->user_id)
             : null;
 
-        if ($user && (!$user->is_active || $user->revoked_at !== null)) {
+        if ($user && (! $user->is_active || $user->revoked_at !== null)) {
             return redirect()
                 ->route('invite.required')
                 ->with('status', 'This account has been deactivated.');
         }
 
-        if (!$user) {
+        if (! $user) {
             $user = new User([
-                'name' => $invite->label ?: 'Operator ' . Str::upper(Str::random(4)),
-                'email' => 'invite_' . Str::lower(Str::random(10)) . '@internal.local',
+                'name' => $invite->label ?: 'Operator '.Str::upper(Str::random(4)),
+                'email' => 'invite_'.Str::lower(Str::random(10)).'@internal.local',
                 'password' => Hash::make(Str::random(32)),
             ]);
         }
@@ -305,7 +361,7 @@ class InviteAccessController extends Controller
         $inviteCodeValue = $invite->{$lookupCol} ?? $code;
         $inviteUrl = (in_array('invite_url', $columns, true) && $invite->invite_url)
             ? $invite->invite_url
-            : url('/invite/' . $inviteCodeValue);
+            : url('/invite/'.$inviteCodeValue);
 
         $userCols = Schema::getColumnListing('users');
         $userUpdates = [
@@ -338,7 +394,7 @@ class InviteAccessController extends Controller
         if (in_array('invite_url', $columns, true)) {
             $inviteUpdates['invite_url'] = $inviteUrl;
         }
-        if (!empty($inviteUpdates)) {
+        if (! empty($inviteUpdates)) {
             $invite->forceFill($inviteUpdates)->save();
         }
 
@@ -392,12 +448,14 @@ class InviteAccessController extends Controller
         });
 
         $targetUser->forceFill(['remaining_access_days' => $remainingDays])->save();
-        Mail::raw("Hello {$targetUser->name},\n\nAn administrator has deactivated your PickUp Hub account. You can no longer sign in. Contact your administrator if you need access restored.", function ($message) use ($targetUser) {
-            $message->to($targetUser->email)->subject('Your PickUp Hub account was deactivated');
-        });
+        $simulated = NotificationSimulator::email(
+            $targetUser->email,
+            'Your PickUp Hub account was deactivated',
+            "Hello {$targetUser->name},\n\nAn administrator has deactivated your PickUp Hub account. You can no longer sign in. Contact your administrator if you need access restored."
+        );
 
         return response()->json([
-            'message' => 'User access deactivated.',
+            'message' => $simulated ? 'User access deactivated. Notice logged locally.' : 'User access deactivated and notice emailed.',
             'user_id' => $targetUser->id,
         ]);
     }
@@ -406,18 +464,105 @@ class InviteAccessController extends Controller
     {
         $targetUser->forceFill(['is_active' => false, 'revoked_at' => now()])->save();
         $url = $this->issueAccountLink($targetUser, 'reactivation');
-        Mail::raw("Hello {$targetUser->name},\n\nAn administrator has restored your PickUp Hub account. Use this new login link to verify your email and reactivate access. Your two-month access period will include {$targetUser->remaining_access_days} remaining day(s) from your previous period.\n\n{$url}\n\nThis link expires in 72 hours.", function ($message) use ($targetUser) {
-            $message->to($targetUser->email)->subject('Your PickUp Hub account is ready to reactivate');
-        });
+        $simulated = NotificationSimulator::email(
+            $targetUser->email,
+            'Your PickUp Hub account is ready to reactivate',
+            "Hello {$targetUser->name},\n\nAn administrator has restored your PickUp Hub account. Use this new login link to verify your email and reactivate access. Your two-month access period will include {$targetUser->remaining_access_days} remaining day(s) from your previous period.\n\n{$url}\n\nThis link expires in 72 hours."
+        );
 
         ActivityRecorder::record('access_restored', $targetUser, $request, $targetUser->current_station_id, [
             'restored_by' => $request->user()?->id,
         ]);
 
         return response()->json([
-            'message' => 'A reactivation link has been emailed to the user.',
+            'message' => $simulated ? 'Reactivation link logged locally.' : 'A reactivation link has been emailed to the user.',
             'user_id' => $targetUser->id,
             'invite_url' => $url,
         ]);
+    }
+
+    public function deactivateStation(Request $request, string $targetStation): JsonResponse
+    {
+        $targetStation = $this->resolveStationReference($targetStation);
+        $remainingDays = $targetStation->access_expires_at && now()->lt($targetStation->access_expires_at)
+            ? (int) ceil(now()->diffInSeconds($targetStation->access_expires_at) / 86400)
+            : 0;
+
+        $targetStation->forceFill([
+            'is_active' => false,
+            'revoked_at' => now(),
+            'remaining_access_days' => $remainingDays,
+        ])->save();
+
+        AccessInvite::query()
+            ->whereNull('user_id')
+            ->where('station_id', $targetStation->id)
+            ->where('purpose', 'station_reactivation')
+            ->whereNull('used_at')
+            ->whereNull('revoked_at')
+            ->update(['revoked_at' => now()]);
+
+        $simulated = NotificationSimulator::email(
+            $targetStation->email,
+            'Your PickUp Hub station account was deactivated',
+            "Hello {$targetStation->name},\n\nAn administrator deactivated your station account. You can no longer sign in. Contact your administrator if you need access restored."
+        );
+
+        return response()->json([
+            'message' => $simulated ? 'Station access deactivated. Notice logged locally.' : 'Station access deactivated and notice emailed.',
+            'station_id' => IdMasker::encode($targetStation->id),
+        ]);
+    }
+
+    public function reactivateStation(Request $request, string $targetStation): JsonResponse
+    {
+        $targetStation = $this->resolveStationReference($targetStation);
+        if ((int) $targetStation->login_cooloff_count >= 3 && $request->user()?->role !== 'superadmin') {
+            return response()->json(['message' => 'Only a SuperAdmin can unlock a station account after repeated login cooldowns.'], 403);
+        }
+
+        $targetStation->forceFill(['is_active' => false, 'revoked_at' => now()])->save();
+        AccessInvite::query()
+            ->whereNull('user_id')
+            ->where('station_id', $targetStation->id)
+            ->where('purpose', 'station_reactivation')
+            ->whereNull('used_at')
+            ->whereNull('revoked_at')
+            ->update(['revoked_at' => now()]);
+
+        $code = Str::random(64);
+        $url = route('invite.redeem', ['code' => $code]);
+        AccessInvite::create([
+            'token_hash' => AccessInvite::hashCode($code),
+            'label' => $targetStation->name,
+            'station_id' => $targetStation->id,
+            'role' => $targetStation->role,
+            'max_uses' => 1,
+            'uses_count' => 0,
+            'expires_at' => now()->addHours(72),
+            'invite_url' => $url,
+            'purpose' => 'station_reactivation',
+        ]);
+
+        $simulated = NotificationSimulator::email(
+            $targetStation->email,
+            'Reactivate your PickUp Hub station account',
+            "Hello {$targetStation->name},\n\nAn administrator restored access to your station account. Click this one-time link to verify your station email and reactivate access. Your new two-month access period includes {$targetStation->remaining_access_days} remaining day(s).\n\n{$url}\n\nThis link expires in 72 hours."
+        );
+
+        return response()->json([
+            'message' => $simulated ? 'Reactivation link logged locally.' : 'Reactivation link emailed.',
+            'station_id' => IdMasker::encode($targetStation->id),
+            'invite_url' => $url,
+        ]);
+    }
+
+    private function resolveStationReference(string $reference): Station
+    {
+        $stationId = ctype_digit($reference) ? (int) $reference : IdMasker::decode($reference);
+
+        abort_if($stationId === null, 404, 'Station not found.');
+
+        return Station::query()->findOrFail($stationId);
     }
 }
