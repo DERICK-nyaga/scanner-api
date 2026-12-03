@@ -11,6 +11,7 @@
 @section('content')
 <div id="access-monitor-app"
      data-api-base="{{ url('/api') }}"
+     data-current-role="{{ request()->user()?->role ?? '' }}"
      class="min-h-screen bg-slate-100/80 text-slate-900 py-6 px-4 sm:px-6 lg:px-8 antialiased">
     <div class="max-w-7xl mx-auto space-y-6">
 
@@ -21,13 +22,17 @@
                     <span class="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
                     Live DB Poll: Every 3s · Africa/Nairobi (EAT)
                 </div>
-                <h1 class="text-2xl font-bold tracking-tight text-slate-900">Operator Stations, PWA Installs &amp; Activity Logs</h1>
+                <h1 class="text-2xl font-bold tracking-tight text-slate-900">Station Accounts, PWA Installs &amp; Activity Logs</h1>
                 <p class="text-xs sm:text-sm text-slate-500 mt-1">
                     Tracks specific user actions (including selecting a station different from the assigned one), station Sqids, generated access links, browser &amp; PWA mode, and Nairobi timestamps.
                 </p>
             </div>
 
             <div class="flex items-center gap-3 self-start md:self-auto">
+                <a href="{{ route('admin.activity-logs') }}"
+                   class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50">
+                    View Activity Log
+                </a>
                 <span id="last-poll-indicator" class="text-[11px] font-mono text-slate-400">Syncing...</span>
                 <button type="button" id="refresh-telemetry-btn"
                         class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold shadow-2xs transition cursor-pointer">
@@ -39,69 +44,43 @@
         {{-- Alert Banner --}}
         <div id="monitor-alert" class="hidden px-4 py-3 rounded-2xl text-sm font-medium border"></div>
 
-        {{-- Invite Generator Card --}}
-        <section class="bg-white border border-slate-200/80 rounded-3xl shadow-sm p-6 space-y-4">
-            <div>
-                <h2 class="text-base font-bold text-slate-900">Generate Internal Referral / Invite Link</h2>
-                <p class="text-xs text-slate-500 mt-0.5">
-                    <strong class="text-slate-700">Operator / Label</strong> identifies who the link is issued for. Each user/label can only hold one active link at a time.
-                </p>
+        <section class="overflow-hidden rounded-3xl border border-rose-200 bg-white shadow-sm">
+            <div class="border-b border-rose-100 px-6 py-4">
+                <h2 class="text-base font-bold text-slate-900">Security Blacklist</h2>
+                <p class="mt-1 text-xs text-slate-500">Devices are blocked after repeated URL cooldowns. Station emails are blocked after repeated login cooldowns. Admins can revoke a block here.</p>
             </div>
-
-            <form id="create-invite-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-                <div>
-                    <label for="invite-label" class="block text-xs font-semibold text-slate-700 mb-1">Operator / Label (Reference Tag)</label>
-                    <input id="invite-label" type="text" placeholder="e.g. Nakuru Hub Clerk"
-                           class="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm">
-                </div>
-                <div>
-                    <label for="invite-station-id" class="block text-xs font-semibold text-slate-700 mb-1">Assigned Station</label>
-                    <select id="invite-station-id"
-                            class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm">
-                        <option value="">Any / Unassigned Station</option>
-                    </select>
-                </div>
-                <div>
-                    <label for="invite-max-uses" class="block text-xs font-semibold text-slate-700 mb-1">Max Uses</label>
-                    <input id="invite-max-uses" type="number" min="1" max="50" value="1"
-                           class="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm font-mono">
-                </div>
-                <div>
-                    <label for="invite-expires-hours" class="block text-xs font-semibold text-slate-700 mb-1">Expires (Hours)</label>
-                    <input id="invite-expires-hours" type="number" min="1" max="720" value="72"
-                           class="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm font-mono">
-                </div>
-                <button type="submit"
-                        class="w-full px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold shadow-2xs transition cursor-pointer">
-                    Generate Invite URL
-                </button>
-            </form>
-
-            <div id="generated-invite-box" class="hidden rounded-2xl bg-slate-50 border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div class="text-xs break-all">
-                    <span class="font-semibold text-slate-700">Invite Link:</span>
-                    <code id="generated-invite-url" class="ml-1 font-mono text-teal-800 font-semibold"></code>
-                </div>
-                <button type="button" id="copy-invite-btn"
-                        class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer">
-                    Copy URL
-                </button>
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-slate-200 text-left text-xs sm:text-sm">
+                    <thead class="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <tr>
+                            <th class="whitespace-nowrap px-5 py-3">Type</th>
+                            <th class="whitespace-nowrap px-5 py-3">Email / Device</th>
+                            <th class="min-w-64 px-5 py-3">Reason</th>
+                            <th class="whitespace-nowrap px-5 py-3">Cooldowns</th>
+                            <th class="whitespace-nowrap px-5 py-3">Blocked (EAT)</th>
+                            <th class="whitespace-nowrap px-5 py-3 text-right">Admin action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="security-blacklist-tbody" class="divide-y divide-slate-100">
+                        <tr><td colspan="6" class="px-5 py-8 text-center text-xs text-slate-400">Loading security blocks...</td></tr>
+                    </tbody>
+                </table>
             </div>
         </section>
 
-        {{-- Operators & Station / Link / PWA Status Table --}}
+        {{-- Existing station account access table --}}
         <section class="bg-white border border-slate-200/80 rounded-3xl shadow-sm overflow-hidden">
             <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
                 <div>
-                    <h2 class="text-base font-bold text-slate-900">Operators, Assigned Links, Active Stations &amp; PWA Status</h2>
-                    <p class="text-xs text-slate-500">Shows each operator's saved access link, expiry status in Nairobi time (EAT), current station Sqid, and access controls.</p>
+                        <h2 class="text-base font-bold text-slate-900">Station Login Accounts &amp; Expiry</h2>
+                    <p class="text-xs text-slate-500">Existing station emails are the login accounts. Deactivation and reactivation notices go to those emails.</p>
                 </div>
             </div>
             <div class="overflow-x-auto">
                 <table class="min-w-full divide-y divide-slate-200/80 text-xs sm:text-sm">
                     <thead class="bg-slate-50 text-slate-500 text-[11px] font-bold uppercase tracking-wider">
                         <tr>
-                            <th class="px-5 py-3 text-left">Operator</th>
+                            <th class="px-5 py-3 text-left">Station Account</th>
                             <th class="px-5 py-3 text-left">Status</th>
                             <th class="px-5 py-3 text-left">Current Station (Sqid)</th>
                             <th class="px-5 py-3 text-left">Generated Link</th>
@@ -184,17 +163,14 @@
 (() => {
     const root = document.getElementById('access-monitor-app');
     const apiBase = root?.dataset.apiBase || '/api';
+    const currentRole = root?.dataset.currentRole || '';
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
     const alertBox = document.getElementById('monitor-alert');
     const operatorsTbody = document.getElementById('operators-tbody');
     const linksTbody = document.getElementById('generated-links-tbody');
     const activityTbody = document.getElementById('activity-tbody');
-    const inviteForm = document.getElementById('create-invite-form');
-    const inviteStationSelect = document.getElementById('invite-station-id');
-    const inviteBox = document.getElementById('generated-invite-box');
-    const inviteUrlCode = document.getElementById('generated-invite-url');
-    const copyInviteBtn = document.getElementById('copy-invite-btn');
+    const blacklistTbody = document.getElementById('security-blacklist-tbody');
     const refreshBtn = document.getElementById('refresh-telemetry-btn');
     const pollIndicator = document.getElementById('last-poll-indicator');
 
@@ -220,6 +196,7 @@
 
     function getStationSqid(stationId, stationObj = null) {
         if (!stationId && !stationObj?.public_id) return '';
+        if (typeof stationId === 'string' && !/^\d+$/.test(stationId)) return stationId;
         if (stationObj?.public_id) return String(stationObj.public_id);
         const cached = stationsById.get(String(stationId));
         if (cached?.public_id) return String(cached.public_id);
@@ -369,8 +346,7 @@
         `;
     }
 
-    async function loadStationsDropdown() {
-        if (!inviteStationSelect) return;
+    async function loadStations() {
         try {
             const res = await fetch(`${apiBase}/admin/stations?_t=${Date.now()}`, {
                 headers: headers({ 'Cache-Control': 'no-cache' }),
@@ -379,20 +355,10 @@
             if (!res.ok) return;
             const data = await res.json();
             const list = Array.isArray(data) ? data : (data.data || []);
-            const currentSelection = inviteStationSelect.value;
-
             stationsById.clear();
-            const options = ['<option value="">Any / Unassigned Station</option>'];
-
             list.forEach(st => {
                 stationsById.set(String(st.id), st);
-                const sqid = getStationSqid(st.id, st);
-                const name = st.unique_identifier || st.name || 'Station';
-                options.push(`<option value="${escapeHtml(st.id)}">${escapeHtml(name)} (${escapeHtml(sqid)})</option>`);
             });
-
-            inviteStationSelect.innerHTML = options.join('');
-            if (currentSelection) inviteStationSelect.value = currentSelection;
         } catch (_) {}
     }
 
@@ -400,8 +366,10 @@
         const meta = (log.meta && typeof log.meta === 'object') ? log.meta : {};
         if (meta.detail) return String(meta.detail);
         if (log.event_type === 'station_switched') {
-            const fromLabel = meta.from_station_id ? formatStationDisplay(meta.from_station_id) : 'None';
-            const toLabel = meta.to_station_id ? formatStationDisplay(meta.to_station_id) : formatStationDisplay(log.station_id);
+            const fromId = meta.from_station_sqid || meta.from_station_id;
+            const toId = meta.to_station_sqid || meta.to_station_id || log.station_id;
+            const fromLabel = fromId ? formatStationDisplay(fromId) : 'None';
+            const toLabel = toId ? formatStationDisplay(toId) : '—';
             return `${fromLabel} -> ${toLabel}`;
         }
         if (log.path) {
@@ -413,31 +381,48 @@
     function renderOperators(users = []) {
         if (!operatorsTbody) return;
         if (!users.length) {
-            operatorsTbody.innerHTML = '<tr><td colspan="7" class="px-6 py-8 text-center text-slate-400 text-xs">No users found.</td></tr>';
+            operatorsTbody.innerHTML = '<tr><td colspan="7" class="px-6 py-8 text-center text-slate-400 text-xs">No station accounts found.</td></tr>';
             return;
         }
 
         operatorsTbody.innerHTML = users.map(u => {
             const expired = isExpired(u.access_expires_at);
-            const active = Boolean(u.is_active) && !u.revoked_at && !expired;
+            const active = Boolean(u.is_active) && !u.revoked_at && !expired && Boolean(u.access_expires_at);
 
-            const statusBadge = !Boolean(u.is_active) || u.revoked_at
-                ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700">Deactivated</span>'
-                : (expired
-                    ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800">Link Expired</span>'
-                    : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700">Active</span>');
+            const coolingDown = u.login_cooloff_until && new Date(u.login_cooloff_until) > new Date();
+            const permanentlyLocked = Number(u.login_cooloff_count) >= 3;
+            const statusBadge = permanentlyLocked
+                ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700">Locked — SuperAdmin unlock</span>'
+                : (coolingDown
+                    ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800">Login cooldown</span>'
+                    : (expired
+                ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800">Account Expired</span>'
+                : (!Boolean(u.is_active) || u.revoked_at
+                    ? '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700">Deactivated</span>'
+                    : '<span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700">Active</span>')));
 
             const linkUrl = u.access_link || u.invite_url || '';
             const linkCell = renderHoverableLink(linkUrl, true);
+            const accountExpiry = u.access_expires_at
+                ? `Account expiry: ${formatNairobiTime(u.access_expires_at)}`
+                : (u.email_verified_at ? 'No active account period' : 'Awaiting first activation');
+            const loginLockStatus = u.login_cooloff_until
+                ? `Login cooldown until: ${formatNairobiTime(u.login_cooloff_until)}`
+                : `Login cooldowns: ${Number(u.login_cooloff_count) || 0} / 3`;
 
-            const actionBtn = active
-                ? `<button type="button" data-user-id="${u.id}" data-action="deactivate" class="toggle-access-btn px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer">Deactivate</button>`
-                : `<button type="button" data-user-id="${u.id}" data-action="reactivate" class="toggle-access-btn px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold cursor-pointer">Reactivate</button>`;
+            const stationReference = String(u.public_id || '');
+            const actionBtn = !stationReference
+                ? '<span class="text-xs text-slate-400">Station reference unavailable</span>'
+                : (permanentlyLocked && currentRole !== 'superadmin'
+                ? '<span class="text-xs font-semibold text-rose-700">SuperAdmin unlock required</span>'
+                : (active
+                ? `<button type="button" data-station-id="${escapeHtml(stationReference)}" data-action="deactivate" class="toggle-access-btn px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer">Deactivate</button>`
+                : `<button type="button" data-station-id="${escapeHtml(stationReference)}" data-action="reactivate" class="toggle-access-btn px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold cursor-pointer">Reactivate</button>`));
 
             return `
                 <tr class="hover:bg-slate-50/70">
-                    <td class="px-5 py-3.5 font-medium text-slate-900">${escapeHtml(u.name || ('Operator ' + encodeSqid(u.id)))}</td>
-                    <td class="px-5 py-3.5">${statusBadge}</td>
+                    <td class="px-5 py-3.5"><div class="font-medium text-slate-900">${escapeHtml(u.name || ('Station ' + stationReference))}</div><div class="text-[11px] text-slate-500">${escapeHtml(u.email || '')}</div></td>
+                    <td class="px-5 py-3.5">${statusBadge}<div class="mt-1 text-[11px] text-slate-500">${escapeHtml(accountExpiry)}</div><div class="text-[11px] text-slate-500">${escapeHtml(loginLockStatus)}</div></td>
                     <td class="px-5 py-3.5 font-mono text-xs text-slate-700">${escapeHtml(formatStationDisplay(u.current_station_id))}</td>
                     <td class="px-5 py-3.5 max-w-xs">${linkCell}</td>
                     <td class="px-5 py-3.5 text-xs text-slate-600">${u.pwa_installed_at ? escapeHtml(formatNairobiTime(u.pwa_installed_at)) : 'Not recorded'}</td>
@@ -542,6 +527,33 @@
         }).join('');
     }
 
+    function renderSecurityBlacklist(blacklist = {}) {
+        if (!blacklistTbody) return;
+
+        const entries = [
+            ...(Array.isArray(blacklist.emails) ? blacklist.emails : []).map(entry => ({ ...entry, type: 'email', label: entry.email || 'Unknown email' })),
+            ...(Array.isArray(blacklist.devices) ? blacklist.devices : []).map(entry => ({ ...entry, type: 'device', label: `Device ${String(entry.key || '').slice(0, 12)}…` })),
+        ];
+
+        if (!entries.length) {
+            blacklistTbody.innerHTML = '<tr><td colspan="6" class="px-5 py-8 text-center text-xs text-slate-400">No security blocks are active.</td></tr>';
+            return;
+        }
+
+        blacklistTbody.innerHTML = entries.map(entry => `
+            <tr class="hover:bg-slate-50">
+                <td class="whitespace-nowrap px-5 py-3 font-semibold uppercase text-slate-600">${escapeHtml(entry.type)}</td>
+                <td class="px-5 py-3 font-mono text-xs text-slate-800" title="${escapeHtml(entry.key)}">${escapeHtml(entry.label)}</td>
+                <td class="px-5 py-3 text-xs text-slate-600">${escapeHtml(entry.reason || 'Repeated security attempts')}</td>
+                <td class="whitespace-nowrap px-5 py-3 text-xs text-slate-600">${escapeHtml(entry.cooldown_count || 0)}</td>
+                <td class="whitespace-nowrap px-5 py-3 text-xs text-slate-600">${escapeHtml(formatNairobiTime(entry.blocked_at))}</td>
+                <td class="whitespace-nowrap px-5 py-3 text-right">
+                    <button type="button" data-blacklist-type="${escapeHtml(entry.type)}" data-blacklist-key="${escapeHtml(entry.key)}" class="revoke-blacklist-btn rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50">Revoke block</button>
+                </td>
+            </tr>
+        `).join('');
+    }
+
     async function loadTelemetry({ manual = false } = {}) {
         if (pollInFlight) return;
         pollInFlight = true;
@@ -570,6 +582,7 @@
             renderOperators(users);
             renderGeneratedLinks(invites, users);
             renderLogs(logs);
+            renderSecurityBlacklist(json.security_blacklist || {});
 
             if (pollIndicator) {
                 pollIndicator.textContent = `Polled ${formatNairobiTime(new Date())}`;
@@ -597,60 +610,6 @@
         }, 3000);
     }
 
-    inviteForm?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const label = document.getElementById('invite-label')?.value.trim() || null;
-        const stationRaw = inviteStationSelect?.value.trim() || '';
-        const maxUses = Number(document.getElementById('invite-max-uses')?.value || 1);
-        const expiresInHours = Number(document.getElementById('invite-expires-hours')?.value || 72);
-
-        const payload = {
-            label,
-            station_id: stationRaw ? Number(stationRaw) : null,
-            max_uses: maxUses,
-            expires_in_hours: expiresInHours,
-        };
-
-        try {
-            const res = await fetch(`${apiBase}/admin/access/invites`, {
-                method: 'POST',
-                headers: headers({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify(payload),
-            });
-            const json = await res.json();
-
-            if (json.invite_url) {
-                sessionGeneratedLinks.unshift({
-                    label: label || 'Generated Invite',
-                    invite_url: json.invite_url,
-                    station_id: payload.station_id,
-                    uses_count: 0,
-                    max_uses: maxUses,
-                    expires_at: json.expires_at || null,
-                });
-                if (inviteUrlCode && inviteBox) {
-                    inviteUrlCode.textContent = json.invite_url;
-                    inviteBox.classList.remove('hidden');
-                }
-                renderGeneratedLinks([], []);
-            }
-
-            if (!res.ok) {
-                showAlert(json.message || 'Failed to generate invite link.', 'error');
-                return;
-            }
-
-            showAlert(json.message || 'Invite URL generated.');
-            await loadTelemetry({ manual: false });
-        } catch (_) {
-            showAlert('Network error while generating invite link.', 'error');
-        }
-    });
-
-    copyInviteBtn?.addEventListener('click', (e) => {
-        copyText(inviteUrlCode?.textContent || '', 'Invite URL copied to clipboard.', e.currentTarget);
-    });
-
     document.addEventListener('click', (e) => {
         const copyBtn = e.target.closest('.copy-row-link-btn');
         if (copyBtn) {
@@ -660,30 +619,58 @@
             return;
         }
 
+        const blacklistBtn = e.target.closest('.revoke-blacklist-btn');
+        if (blacklistBtn) {
+            const type = blacklistBtn.dataset.blacklistType;
+            const key = blacklistBtn.dataset.blacklistKey;
+            if (!type || !key) return;
+
+            blacklistBtn.disabled = true;
+            fetch(`${apiBase}/admin/access/security-blacklist/${encodeURIComponent(type)}/${encodeURIComponent(key)}/revoke`, {
+                method: 'POST',
+                headers: headers(),
+            })
+                .then(response => response.json().then(json => ({ ok: response.ok, json })))
+                .then(({ ok, json }) => {
+                    if (!ok) {
+                        showAlert(json.message || 'Could not revoke the security block.', 'error');
+                        blacklistBtn.disabled = false;
+                        return;
+                    }
+                    showAlert(json.message || 'Security block revoked.');
+                    loadTelemetry({ manual: false });
+                })
+                .catch(() => {
+                    blacklistBtn.disabled = false;
+                    showAlert('Network error while revoking the security block.', 'error');
+                });
+            return;
+        }
+
         const toggleBtn = e.target.closest('.toggle-access-btn');
         if (!toggleBtn) return;
-        const userId = toggleBtn.dataset.userId;
+        const stationId = toggleBtn.dataset.stationId;
         const action = toggleBtn.dataset.action;
-        if (!userId || !action) return;
+        if (!stationId || !action) return;
 
-        fetch(`${apiBase}/admin/access/users/${userId}/${action}`, {
+        fetch(`${apiBase}/admin/access/stations/${stationId}/${action}`, {
             method: 'POST',
             headers: headers(),
         })
             .then(r => r.json().then(json => ({ ok: r.ok, json })))
             .then(({ ok, json }) => {
                 if (!ok) {
-                    showAlert(json.message || 'Could not update user access.', 'error');
+                    showAlert(json.message || 'Could not update station access.', 'error');
                     return;
                 }
-                showAlert(json.message || 'User access updated.');
+                showAlert(json.message || 'Station access updated.');
                 loadTelemetry({ manual: false });
             })
-            .catch(() => showAlert('Network error while updating user access.', 'error'));
+            .catch(() => showAlert('Network error while updating station access.', 'error'));
     });
 
     refreshBtn?.addEventListener('click', async () => {
-        await loadStationsDropdown();
+        await loadStations();
         await loadTelemetry({ manual: true });
     });
 
@@ -694,7 +681,7 @@
     });
 
     startPolling();
-    loadStationsDropdown();
+    loadStations();
     loadTelemetry({ manual: false });
 })();
 </script>
