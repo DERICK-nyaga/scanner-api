@@ -59,7 +59,6 @@ Route::prefix('admin')->middleware(['web', 'workspace', 'administrator'])->group
         $station = Station::findOrFail($stationId);
         $discrepancies = $request->input('discrepancies', []);
 
-        // Email dispatch logic to station manager
         Mail::send('emails.discrepancy-report', ['station' => $station, 'discrepancies' => $discrepancies], function ($message) use ($station) {
             $message->to($station->manager_email ?? 'flexcoment@gmail.com')
                 ->subject("Discrepancy Report: {$station->unique_identifier} - ".now()->format('Y-m-d'));
@@ -103,6 +102,8 @@ Route::prefix('sms')->middleware(['web', 'workspace', 'administrator'])->group(f
     Route::post('/campaigns/{campaign}/send', [SmsCampaignApiController::class, 'sendBatches']);
     Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit']);
     Route::get('/campaigns/{campaign}/contacts', [SmsCampaignApiController::class, 'contacts']);
+    Route::delete('/campaigns/{campaign}/contacts/{contact}', [SmsCampaignApiController::class, 'destroyContact']);
+    Route::post('/campaigns/{campaign}/reset', [SmsCampaignApiController::class, 'resetMasterlist']);
 });
 
 Route::post('/sms/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed'])->middleware(['web', 'workspace', 'administrator']);
@@ -111,12 +112,16 @@ Route::post('/sms/webhooks/dlr', [SmsCampaignApiController::class, 'deliveryRepo
 // Telemetry & Admin Access routes with web session + activity logging
 Route::middleware(['web', 'workspace'])->group(function () {
     Route::post('/returns/send-contact', [AdminController::class, 'sendReturnPackageReport'])
+        ->middleware('throttle:15,1')
         ->name('api.operations.returns.send-contact');
     Route::post('/returns/{returnedPackageId}/pickup', [AdminController::class, 'createReturnPickup'])
+        ->middleware('throttle:25,1')
         ->name('api.operations.returns.pickup');
     Route::patch('/returns/pickups/{pickupId}', [AdminController::class, 'updateReturnPickup'])
+        ->middleware('throttle:25,1')
         ->name('api.operations.returns.update-pickup');
     Route::post('/returns/pickups/{pickupId}/verify-otp', [AdminController::class, 'verifyReturnOtp'])
+        ->middleware('throttle:10,1')
         ->name('api.operations.returns.verify-otp');
 
     Route::post('/telemetry/action', fn () => response()->json(['recorded' => true]))
