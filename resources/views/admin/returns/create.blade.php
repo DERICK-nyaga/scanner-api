@@ -12,8 +12,9 @@
             <!-- Header -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-5 mb-5 border-b border-slate-100 dark:border-slate-800">
                 <div>
-                    <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                        <span class="text-2xl sm:text-3xl">📦</span> Batch Linehaul Return Dispatch
+                    <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
+                        <i class="fa-solid fa-boxes-packing text-indigo-500 dark:text-indigo-400 text-xl sm:text-2xl shrink-0" aria-hidden="true"></i>
+                        <span>Batch Linehaul Return Dispatch</span>
                     </h1>
                     <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">Scan and save return packages. Choose a manager contact from the returns list when you are ready to send the package report.</p>
                 </div>
@@ -239,7 +240,11 @@
     }
 
     function normalizePackageCode(code) {
-        return String(code || '').trim().toUpperCase();
+        return String(code || '')
+            .replace(/\uFFFD/g, '')
+            .replace(/[^\x20-\x7E]/g, '')
+            .trim()
+            .toUpperCase();
     }
 
     function isPackageSaved(code) {
