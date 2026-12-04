@@ -67,8 +67,8 @@ Route::middleware('workspace')->group(function () {
 
     Route::get('/returns', function (Request $request) {
         $operator = $request->user();
-        $isPrivileged = in_array($operator->role, ['admin', 'superadmin'], true);
-        $returns = ReturnedPackage::with('pickup')->when(! $isPrivileged, function ($query) use ($operator): void {
+        $isPrivileged = $operator && in_array($operator->role, ['admin', 'superadmin'], true);
+        $returns = ReturnedPackage::with(['pickup', 'station'])->when(! $isPrivileged, function ($query) use ($operator): void {
             $stationId = $operator instanceof Station ? $operator->id : ($operator instanceof User ? $operator->current_station_id : null);
             abort_if(! $stationId, 403);
             $query->where('station_id', $stationId);
@@ -79,16 +79,17 @@ Route::middleware('workspace')->group(function () {
 
     Route::get('/returns/create', function (Request $request) {
         $operator = $request->user();
-        $isPrivileged = in_array($operator->role, ['admin', 'superadmin'], true);
+        $isPrivileged = $operator && in_array($operator->role, ['admin', 'superadmin'], true);
         $stationId = $operator instanceof Station ? $operator->id : ($operator instanceof User ? $operator->current_station_id : null);
         abort_if(! $isPrivileged && ! $stationId, 403);
         $stations = $isPrivileged ? Station::query()->get() : Station::query()->whereKey($stationId)->get();
-        $returns = ReturnedPackage::with('pickup')->when(! $isPrivileged, fn ($query) => $query->where('station_id', $stationId))->latest()->get();
+        $returns = ReturnedPackage::with(['pickup', 'station'])->when(! $isPrivileged, fn ($query) => $query->where('station_id', $stationId))->latest()->get();
 
         return view('admin.returns.create', compact('returns', 'stations'));
     })->name('operations.returns.create');
 
     Route::post('/returns', [AdminController::class, 'storeReturnPackage'])->name('operations.returns.store');
+    Route::get('/returns/poll', [AdminController::class, 'pollReturnPackages'])->name('admin.returns.poll');
     Route::get('/delivery-notes', [AdminController::class, 'indexDeliveryNotes'])->name('operations.delivery-notes.index');
     Route::post('/delivery-notes', [AdminController::class, 'storeDeliveryNote'])->name('operations.delivery-notes.store');
 });
@@ -106,6 +107,7 @@ Route::prefix('admin')->middleware(['workspace', 'administrator'])->group(functi
     })->name('admin.returns.scanner');
 
     Route::post('/returns/batch-store', [LinehaulDispatchController::class, 'storeBatchReturnPackages'])->name('admin.returns.batch-store');
+    Route::post('/returns/pickup/bulk', [AdminController::class, 'bulkCreateReturnPickup'])->name('admin.returns.pickup.bulk');
     Route::post('/returns/{id}/pickup', [AdminController::class, 'createReturnPickup'])->name('admin.returns.pickup');
     Route::post('/returns/otp/{pickupId}', [AdminController::class, 'verifyReturnOtp'])->name('admin.returns.verifyOtp');
 
@@ -142,7 +144,6 @@ Route::prefix('admin')->middleware(['workspace', 'administrator'])->group(functi
     Route::get('/historical-master-lists', [AdminController::class, 'indexHistoricalMasterLists'])->name('admin.historical.master');
     Route::get('/scan-logs', [AdminController::class, 'indexScanLogs'])->name('admin.scan.logs');
     Route::post('/save-batch', [AdminController::class, 'saveAndArchiveBatchForm'])->name('admin.batch.save');
-
 });
 
 Route::get('/sms-console', [SmsConsoleController::class, 'index'])->middleware(['workspace', 'administrator'])->name('sms.console');
@@ -189,12 +190,12 @@ Route::get('/access-revoked', function (Request $request, UnauthenticatedAccessL
     return $guestAccessLimiter->withDeviceCookie($response, $request);
 })->name('invite.required');
 
-    Route::view('/admin/security-blacklist', 'admin.security-blacklist')
-        ->name('admin.security-blacklist');
+Route::view('/admin/security-blacklist', 'admin.security-blacklist')
+    ->name('admin.security-blacklist');
+
 // TEMPORARY DEV/TEST MODE: auth and active.user removed.
 // Restore ['auth', 'active.user', 'log.activity'] later.
 Route::middleware(['workspace', 'administrator'])->group(function () {
-
     Route::view('/admin/access-dashboard', 'admin.access-dashboard')
         ->name('admin.access.dashboard');
 
@@ -203,7 +204,6 @@ Route::middleware(['workspace', 'administrator'])->group(function () {
 
     Route::view('/admin/access-telemetry', 'admin.access-dashboard')
         ->name('admin.access.telemetry');
-
 });
 
 // 3. SPA PWA CATCH-ALL ROUTE (Must be at the very bottom)
