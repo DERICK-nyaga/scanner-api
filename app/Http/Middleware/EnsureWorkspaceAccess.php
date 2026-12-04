@@ -51,7 +51,10 @@ class EnsureWorkspaceAccess
             return $next($request);
         }
 
-        if ($this->guestAccessLimiter->isDeviceBlacklisted($request)) {
+        $authenticatedAccount = Auth::guard('station')->user() ?? Auth::guard('web')->user();
+        $isAdministrator = $authenticatedAccount && in_array($authenticatedAccount->role, ['admin', 'superadmin'], true);
+
+        if (! $isAdministrator && $this->guestAccessLimiter->isDeviceBlacklisted($request)) {
             $this->guestAccessLimiter->logBlacklistedDeviceRequest($request);
 
             return $this->restricted($request, 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');

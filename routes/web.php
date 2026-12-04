@@ -192,6 +192,9 @@ Route::get('/access-revoked', function (Request $request, UnauthenticatedAccessL
 // TEMPORARY DEV/TEST MODE: auth and active.user removed.
 // Restore ['auth', 'active.user', 'log.activity'] later.
 Route::middleware(['workspace', 'administrator'])->group(function () {
+    Route::view('/admin/security-blacklist', 'admin.security-blacklist')
+        ->name('admin.security-blacklist');
+
     Route::view('/admin/access-dashboard', 'admin.access-dashboard')
         ->name('admin.access.dashboard');
 
