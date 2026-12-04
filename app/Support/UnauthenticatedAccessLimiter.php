@@ -145,6 +145,10 @@ class UnauthenticatedAccessLimiter
 
     public function isEmailBlacklisted(string $email): bool
     {
+        if (! config('app.temporary_device_blocking_enabled', false)) {
+            return false;
+        }
+
         $emailKey = $this->emailKey($email);
 
         return $this->cache()->has("guest-access:blacklisted:email:{$emailKey}");
