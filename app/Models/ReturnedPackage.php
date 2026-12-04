@@ -4,6 +4,8 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class ReturnedPackage extends Model
 {
@@ -30,12 +32,12 @@ class ReturnedPackage extends Model
         'report_sent_at' => 'datetime',
     ];
 
-    public function station()
+    public function station(): BelongsTo
     {
         return $this->belongsTo(Station::class);
     }
 
-    public function pickup()
+    public function pickup(): HasOne
     {
         return $this->hasOne(ReturnPickup::class);
     }
