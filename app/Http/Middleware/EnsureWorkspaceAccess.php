@@ -51,15 +51,6 @@ class EnsureWorkspaceAccess
             return $next($request);
         }
 
-        $authenticatedAccount = Auth::guard('station')->user() ?? Auth::guard('web')->user();
-        $isAdministrator = $authenticatedAccount && in_array($authenticatedAccount->role, ['admin', 'superadmin'], true);
-
-        if (! $isAdministrator && $this->guestAccessLimiter->isDeviceBlacklisted($request)) {
-            $this->guestAccessLimiter->logBlacklistedDeviceRequest($request);
-
-            return $this->restricted($request, 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');
-        }
-
         $stationAccount = Auth::guard('station')->user();
         $user = Auth::guard('web')->user();
 
@@ -95,17 +86,7 @@ class EnsureWorkspaceAccess
         }
 
         if (! $user) {
-            $attempt = $this->guestAccessLimiter->recordDeniedRequest($request);
-            if ($attempt['cooling_down']) {
-                $message = $this->guestAccessLimiter->isDeviceBlacklisted($request)
-                    ? 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.'
-                    : 'Too many protected page requests. Login is paused for five minutes on this device.';
-                $response = $request->expectsJson() || $request->is('api/*')
-                    ? response()->json(['message' => $message, 'code' => 'TOO_MANY_REQUESTS'], 429)
-                    : redirect()->route('invite.required')->with('status', $message);
-
-                return $this->guestAccessLimiter->withDeviceCookie($response, $request);
-            }
+            $this->guestAccessLimiter->recordDeniedRequest($request);
 
             if ($request->is('admin', 'admin/*', 'api/admin/*')) {
                 $message = 'This URL requires an authorized station or administrator account.';
