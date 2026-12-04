@@ -45,6 +45,9 @@
                 </div>
             @endif
 
+            <!-- Station Switch Queue Notice -->
+            <div id="stationQueueNotice" class="hidden mb-4 px-3.5 py-2.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 text-xs font-medium" role="status"></div>
+
             <!-- Main Form -->
             <form action="{{ route('operations.returns.store') }}" method="POST" class="space-y-5 w-full" id="batchReturnForm">
                 @csrf
@@ -162,10 +165,78 @@
     const packageStatuses = new Map();
     const packageMessages = new Map();
 
+    // Stores per-station queue snapshots so switching back restores previously scanned packages
+    const stationQueues = new Map();
+
+    const stationSelect = document.getElementById('station');
+    const stationQueueNotice = document.getElementById('stationQueueNotice');
     const handheldInput = document.getElementById('manual_code_input');
     const handheldFocusButton = document.getElementById('focusHandheldScanner');
     const returnForm = document.getElementById('batchReturnForm');
     const submitBatchButton = document.getElementById('submitBatchBtn');
+
+    function getStationKey(rawValue) {
+        const val = String(rawValue ?? '').trim().toLowerCase();
+        return val || '__unassigned__';
+    }
+
+    function getStationLabel(rawValue) {
+        const val = String(rawValue ?? '').trim();
+        return val || 'Unassigned Station';
+    }
+
+    let currentStationKey = getStationKey(stationSelect?.value);
+
+    function showStationNotice(message) {
+        if (!stationQueueNotice) return;
+        stationQueueNotice.textContent = message;
+        stationQueueNotice.classList.remove('hidden');
+    }
+
+    function saveCurrentStationQueue() {
+        stationQueues.set(currentStationKey, {
+            packages: [...scannedPackages],
+            statuses: new Map(packageStatuses),
+            messages: new Map(packageMessages),
+        });
+    }
+
+    function applyStationQueue(nextRawValue, { announce = false } = {}) {
+        const nextKey = getStationKey(nextRawValue);
+        const nextLabel = getStationLabel(nextRawValue);
+
+        if (nextKey === currentStationKey && announce) {
+            return;
+        }
+
+        // Persist outgoing station's queue before switching
+        saveCurrentStationQueue();
+
+        currentStationKey = nextKey;
+        const savedSnapshot = stationQueues.get(nextKey);
+
+        if (savedSnapshot && Array.isArray(savedSnapshot.packages) && savedSnapshot.packages.length > 0) {
+            scannedPackages = [...savedSnapshot.packages];
+            packageStatuses.clear();
+            packageMessages.clear();
+            savedSnapshot.statuses.forEach((v, k) => packageStatuses.set(k, v));
+            savedSnapshot.messages.forEach((v, k) => packageMessages.set(k, v));
+
+            if (announce) {
+                showStationNotice(`Switched back to ${nextLabel}: restored ${scannedPackages.length} previously scanned package(s).`);
+            }
+        } else {
+            scannedPackages = [];
+            packageStatuses.clear();
+            packageMessages.clear();
+
+            if (announce) {
+                showStationNotice(`Switched to ${nextLabel}: queue reset to 0.`);
+            }
+        }
+
+        renderQueue();
+    }
 
     function normalizePackageCode(code) {
         return String(code || '').trim().toUpperCase();
@@ -194,8 +265,15 @@
             return;
         }
 
+        const targetStationKey = currentStationKey;
+        const targetStationValue = stationSelect?.value || '';
+        const targetLinehaulValue = document.getElementById('linehaul_id').value;
+
         packageStatuses.set(normalizedCode, 'uploading');
-        renderQueue();
+        saveCurrentStationQueue();
+        if (currentStationKey === targetStationKey) {
+            renderQueue();
+        }
 
         try {
             const response = await fetch(returnForm.action, {
@@ -207,8 +285,8 @@
                     'X-CSRF-TOKEN': returnForm.querySelector('input[name="_token"]').value,
                 },
                 body: JSON.stringify({
-                    station: document.getElementById('station').value,
-                    linehaul_id: document.getElementById('linehaul_id').value,
+                    station: targetStationValue,
+                    linehaul_id: targetLinehaulValue,
                     tracking_numbers: [normalizedCode],
                 }),
             });
@@ -218,16 +296,37 @@
                 throw new Error(validationError || result.message || 'Could not save this return package.');
             }
 
-            packageStatuses.set(normalizedCode, 'saved');
-            packageMessages.set(normalizedCode, result.saved_count === 0 && result.duplicate_count > 0
+            const statusText = result.saved_count === 0 && result.duplicate_count > 0
                 ? 'Package already existed in this station.'
-                : 'Saved to database.');
+                : 'Saved to database.';
+
+            const stationSnap = stationQueues.get(targetStationKey);
+            if (stationSnap) {
+                stationSnap.statuses.set(normalizedCode, 'saved');
+                stationSnap.messages.set(normalizedCode, statusText);
+            }
+
+            if (currentStationKey === targetStationKey) {
+                packageStatuses.set(normalizedCode, 'saved');
+                packageMessages.set(normalizedCode, statusText);
+            }
         } catch (error) {
-            packageStatuses.set(normalizedCode, 'failed');
-            packageMessages.set(normalizedCode, error.message || 'Upload failed. Use Retry Saving Unsent Packages.');
+            const errText = error.message || 'Upload failed. Use Retry Saving Unsent Packages.';
+            const stationSnap = stationQueues.get(targetStationKey);
+            if (stationSnap) {
+                stationSnap.statuses.set(normalizedCode, 'failed');
+                stationSnap.messages.set(normalizedCode, errText);
+            }
+
+            if (currentStationKey === targetStationKey) {
+                packageStatuses.set(normalizedCode, 'failed');
+                packageMessages.set(normalizedCode, errText);
+            }
         }
 
-        renderQueue();
+        if (currentStationKey === targetStationKey) {
+            renderQueue();
+        }
     }
 
     function handleGlobalBarcodeScan(event) {
@@ -256,6 +355,10 @@
     }
 
     window.addEventListener('keydown', handleGlobalBarcodeScan);
+
+    stationSelect?.addEventListener('change', () => {
+        applyStationQueue(stationSelect.value, { announce: true });
+    });
 
     handheldFocusButton.addEventListener('click', () => {
         handheldScannerMode = true;
@@ -389,6 +492,7 @@
         }
         scannedPackages.push(normalizedCode);
         packageStatuses.set(normalizedCode, 'queued');
+        saveCurrentStationQueue();
         renderQueue();
         uploadScannedPackage(normalizedCode);
     }
@@ -397,6 +501,7 @@
         const [removedCode] = scannedPackages.splice(index, 1);
         packageStatuses.delete(normalizePackageCode(removedCode));
         packageMessages.delete(normalizePackageCode(removedCode));
+        saveCurrentStationQueue();
         renderQueue();
     }
 
@@ -474,6 +579,7 @@
         updateSubmitState();
     }
 
+    saveCurrentStationQueue();
     handheldFocusButton.click();
 </script>
 @endsection
