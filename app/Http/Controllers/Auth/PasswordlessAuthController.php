@@ -11,7 +11,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\Response;
 
 class PasswordlessAuthController extends Controller
 {
@@ -23,7 +25,9 @@ class PasswordlessAuthController extends Controller
 
         if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
             $guestAccessLimiter->logBlacklistedDeviceRequest($request);
-            $response = redirect()->route('invite.required')->with('status', 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');
+            $response = response()->view('auth.login', [
+                'loginError' => 'This device is blocked after repeated login security violations. Contact an administrator to request review.',
+            ]);
 
             return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
@@ -31,7 +35,9 @@ class PasswordlessAuthController extends Controller
         $remainingSeconds = $guestAccessLimiter->remainingSeconds($request);
         if ($remainingSeconds > 0) {
             $guestAccessLimiter->logBlockedLoginRequest($request, $remainingSeconds);
-            $response = redirect()->route('invite.required')->with('status', 'Too many protected page requests. Login is paused for five minutes on this device.');
+            $response = response()->view('auth.login', [
+                'loginError' => 'Login is paused for five minutes on this device. Please wait before trying again.',
+            ]);
 
             return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
@@ -47,18 +53,20 @@ class PasswordlessAuthController extends Controller
 
         if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
             $guestAccessLimiter->logBlacklistedDeviceRequest($request);
-            $response = redirect()->route('invite.required')->with('status', 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');
+            $response = response()->view('auth.login', [
+                'loginError' => 'This device is blocked after repeated login security violations. Contact an administrator to request review.',
+            ]);
 
             return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
 
         if (! $request->session()->has('pending_login_email')) {
-            return redirect()->route('invite.required')->with('status', 'Request a login code before opening the verification page.');
+            return redirect()->route('login')->withErrors(['email' => 'Request a login code before opening the verification page.']);
         }
 
         $station = Station::query()->whereRaw('LOWER(email) = ?', [$request->session()->get('pending_login_email')])->first();
-        if ($station && $station->login_cooloff_until && now()->lt($station->login_cooloff_until)) {
-            return $this->accessRevoked($request, $this->cooloffMessage($station));
+        if (config('app.temporary_login_cooldowns_enabled', false) && $station && $station->login_cooloff_until && now()->lt($station->login_cooloff_until)) {
+            return response()->view('auth.verify-login-otp', ['loginError' => $this->cooloffMessage($station)]);
         }
 
         return view('auth.verify-login-otp');
@@ -68,9 +76,11 @@ class PasswordlessAuthController extends Controller
     {
         if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
             $guestAccessLimiter->logBlacklistedDeviceRequest($request);
-            $response = $request->expectsJson()
-                ? response()->json(['message' => 'This device is blocked pending administrator review.', 'code' => 'ACCESS_REVOKED'], 403)
-                : redirect()->route('invite.required')->with('status', 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');
+            $response = $this->loginBlockedResponse(
+                $request,
+                'This device is blocked after repeated login security violations. Contact an administrator to request review.',
+                status: 403,
+            );
 
             return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
@@ -79,13 +89,7 @@ class PasswordlessAuthController extends Controller
         if ($remainingSeconds > 0) {
             $guestAccessLimiter->logBlockedLoginRequest($request, $remainingSeconds);
             $message = 'Too many protected page requests. Login is paused for five minutes on this device.';
-            if ($request->expectsJson()) {
-                $response = response()->json(['message' => $message, 'code' => 'TOO_MANY_REQUESTS'], 429);
-
-                return $guestAccessLimiter->withDeviceCookie($response, $request);
-            }
-
-            $response = redirect()->route('invite.required')->with('status', $message);
+            $response = $this->loginBlockedResponse($request, $message, status: 429);
 
             return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
@@ -100,7 +104,11 @@ class PasswordlessAuthController extends Controller
                 $request->session()->put('security_blocked_email', $email);
                 $guestAccessLimiter->logBlacklistedEmailRequest($request, $email);
 
-                return redirect()->route('invite.required')->with('status', 'This email has been blocked after repeated security cooldowns. Contact an administrator to request review.');
+                return $this->loginBlockedResponse(
+                    $request,
+                    'This email is blocked after repeated login security cooldowns. Contact an administrator to request review.',
+                    status: 403,
+                );
             }
 
             return $request->expectsJson()
@@ -109,12 +117,12 @@ class PasswordlessAuthController extends Controller
         }
         $request->session()->forget('security_blocked_email');
 
-        if ($station->login_cooloff_until && now()->lt($station->login_cooloff_until)) {
-            return $this->accessRevoked($request, $this->cooloffMessage($station));
+        if (config('app.temporary_login_cooldowns_enabled', false) && $station->login_cooloff_until && now()->lt($station->login_cooloff_until)) {
+            return $this->loginBlockedResponse($request, $this->cooloffMessage($station), status: 429);
         }
 
-        if ((int) $station->login_cooloff_count >= 3 || ! $station->is_active || $station->revoked_at || ! $station->access_expires_at || now()->greaterThanOrEqualTo($station->access_expires_at)) {
-            return $this->accessRevoked($request, 'Your station account is inactive or expired. Contact a SuperAdmin to restore access.');
+        if ((config('app.temporary_login_cooldowns_enabled', false) && (int) $station->login_cooloff_count >= 3) || ! $station->is_active || $station->revoked_at || ! $station->access_expires_at || now()->greaterThanOrEqualTo($station->access_expires_at)) {
+            return $this->loginBlockedResponse($request, 'Your station account is inactive or expired. Contact a SuperAdmin to restore access.');
         }
 
         if ($station->login_cooloff_until && now()->greaterThanOrEqualTo($station->login_cooloff_until)) {
@@ -124,57 +132,52 @@ class PasswordlessAuthController extends Controller
         $guestAccessLimiter->rememberStationEmail($request, $station->email);
         $request->session()->forget('security_blocked_email');
         $request->session()->put('pending_login_email', $email);
-        $loginLinkSimulated = false;
-        if ($station && $station->is_active && ! $station->revoked_at && $station->access_expires_at && now()->lt($station->access_expires_at)) {
-            AccessInvite::query()
-                ->whereNull('user_id')
-                ->where('station_id', $station->id)
-                ->where('purpose', 'login_otp')
-                ->whereNull('used_at')
-                ->whereNull('revoked_at')
-                ->update(['revoked_at' => now()]);
+        AccessInvite::query()
+            ->whereNull('user_id')
+            ->where('station_id', $station->id)
+            ->where('purpose', 'login_otp')
+            ->whereNull('used_at')
+            ->whereNull('revoked_at')
+            ->update(['revoked_at' => now()]);
 
-            $code = sprintf('%06d', random_int(0, 999999));
-            $expiresAt = now()->addMinutes(15);
-            AccessInvite::create([
-                'token_hash' => hash_hmac('sha256', $code, (string) config('app.key')),
-                'label' => $station->name,
-                'station_id' => $station->id,
-                'role' => $station->role,
-                'max_uses' => 5,
-                'uses_count' => 0,
-                'expires_at' => $expiresAt,
-                'user_id' => null,
-                'purpose' => 'login_otp',
-            ]);
+        $code = sprintf('%06d', random_int(0, 999999));
+        $expiresAt = now()->addMinutes(15);
+        $otpInvite = AccessInvite::create([
+            'token_hash' => hash_hmac('sha256', $code, (string) config('app.key')),
+            'label' => $station->name,
+            'station_id' => $station->id,
+            'role' => $station->role,
+            'max_uses' => 5,
+            'uses_count' => 0,
+            'expires_at' => $expiresAt,
+            'user_id' => null,
+            'purpose' => 'login_otp',
+        ]);
 
-            NotificationSimulator::logOtp('PWA login', $station->email, $code);
-            $loginLinkSimulated = NotificationSimulator::email(
-                $station->email,
-                'Your PickUp Hub login code',
-                "Hello {$station->name},\n\nYour PickUp Hub login code is: {$code}\n\nEnter this six-digit code on the verification page to complete sign-in. It expires in 15 minutes and your login session lasts five hours. If you did not request this code, you can ignore this email."
+        try {
+            Mail::mailer('smtp')->raw(
+                "Hello {$station->name},\n\nYour PickUp Hub login code is: {$code}\n\nEnter this six-digit code on the verification page to complete sign-in. It expires in 15 minutes and your login session lasts five hours. If you did not request this code, you can ignore this email.",
+                static function ($message) use ($station): void {
+                    $message->to($station->email)->subject('Your PickUp Hub login code');
+                },
             );
-        } elseif (NotificationSimulator::isEnabled()) {
-            $reason = match (true) {
-                ! $station => 'station_email_not_found',
-                ! $station->is_active => 'station_account_inactive',
-                (bool) $station->revoked_at => 'station_account_revoked',
-                ! $station->access_expires_at => 'station_access_period_not_started',
-                now()->greaterThanOrEqualTo($station->access_expires_at) => 'station_access_period_expired',
-                default => 'station_account_not_eligible',
-            };
-
-            Log::channel('single')->notice('LOCAL OTP NOT ISSUED', [
-                'recipient' => $email,
-                'reason' => $reason,
+        } catch (\Throwable $exception) {
+            $otpInvite->forceFill(['revoked_at' => now()])->save();
+            $request->session()->forget('pending_login_email');
+            Log::error('PWA login OTP SMTP delivery failed.', [
+                'station_id' => $station->id,
+                'exception' => $exception::class,
             ]);
+
+            $message = 'The login code could not be sent. Please try again shortly.';
+            $response = $request->expectsJson()
+                ? response()->json(['message' => $message, 'code' => 'OTP_DELIVERY_FAILED'], 503)
+                : back()->withInput($request->only('email'))->withErrors(['email' => $message]);
+
+            return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
 
-        $message = match (true) {
-            $loginLinkSimulated => 'Your login code was written to storage/logs/laravel.log.',
-            NotificationSimulator::isEnabled() => 'No login code was created. Check storage/logs/laravel.log for the account eligibility reason, or ask an administrator to activate your account.',
-            default => 'If this email belongs to an active account, a login code has been sent.',
-        };
+        $message = 'Your login code was sent to your station email. It expires in 15 minutes.';
 
         $response = $request->expectsJson()
             ? response()->json(['message' => $message, 'verification_url' => route('login.verify.form')], 202)
@@ -187,7 +190,12 @@ class PasswordlessAuthController extends Controller
     {
         if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
             $guestAccessLimiter->logBlacklistedDeviceRequest($request);
-            $response = redirect()->route('invite.required')->with('status', 'This device has been permanently blocked after repeated unauthorized access attempts. Contact an administrator to request review.');
+            $response = $this->loginBlockedResponse(
+                $request,
+                'This device is blocked after repeated login security violations. Contact an administrator to request review.',
+                field: 'otp',
+                status: 403,
+            );
 
             return $guestAccessLimiter->withDeviceCookie($response, $request);
         }
@@ -197,7 +205,7 @@ class PasswordlessAuthController extends Controller
         $email = $request->session()->get('pending_login_email');
 
         if (! $email) {
-            return redirect()->route('invite.required')->with('status', 'Request a login code before submitting a verification code.');
+            return redirect()->route('login')->withErrors(['email' => 'Request a login code before submitting a verification code.']);
         }
 
         $station = Station::query()->whereRaw('LOWER(email) = ?', [$email])->first();
@@ -206,11 +214,15 @@ class PasswordlessAuthController extends Controller
 
             return redirect()->route('login')->withErrors(['email' => 'This email is not registered to a station account.']);
         }
-        if ($station->login_cooloff_until && now()->lt($station->login_cooloff_until)) {
-            return $this->accessRevoked($request, $this->cooloffMessage($station));
+        if (config('app.temporary_login_cooldowns_enabled', false) && $station->login_cooloff_until && now()->lt($station->login_cooloff_until)) {
+            return $this->loginBlockedResponse($request, $this->cooloffMessage($station), field: 'otp', status: 429);
         }
-        if ((int) $station->login_cooloff_count >= 3 || ! $station->is_active || $station->revoked_at || ! $station->access_expires_at || now()->greaterThanOrEqualTo($station->access_expires_at)) {
-            return $this->accessRevoked($request, 'Your station account has been deactivated after repeated failed logins. Contact a SuperAdmin to unlock it.');
+        if ((config('app.temporary_login_cooldowns_enabled', false) && (int) $station->login_cooloff_count >= 3) || ! $station->is_active || $station->revoked_at || ! $station->access_expires_at || now()->greaterThanOrEqualTo($station->access_expires_at)) {
+            return $this->loginBlockedResponse(
+                $request,
+                'Your station account has been deactivated after repeated failed logins. Contact a SuperAdmin to unlock it.',
+                field: 'otp',
+            );
         }
 
         $otpInvite = $station
@@ -229,7 +241,9 @@ class PasswordlessAuthController extends Controller
             ? hash_hmac('sha256', $submittedOtp, (string) config('app.key'))
             : '';
         if (! $hasValidOtpFormat || ! $otpInvite || ! hash_equals($otpInvite->token_hash, $submittedOtpHash)) {
-            $cooloff = $this->recordFailedLoginAttempt($station, $otpInvite);
+            $cooloff = config('app.temporary_login_cooldowns_enabled', false)
+                ? $this->recordFailedLoginAttempt($station, $otpInvite)
+                : ['locked' => false, 'deactivated' => false, 'notify' => false, 'station' => $station];
             if ($cooloff['locked']) {
                 $message = $cooloff['deactivated']
                     ? 'Your account has been deactivated after repeated login cooldowns. Only a SuperAdmin can unlock it.'
@@ -249,19 +263,34 @@ class PasswordlessAuthController extends Controller
                     ]);
                 }
 
-                return $this->accessRevoked($request, $message);
+                return $this->loginBlockedResponse($request, $message, field: 'otp', status: 429);
             }
 
-            $remainingAttempts = max(0, 5 - (int) $cooloff['station']->failed_login_attempts);
+            $remainingAttempts = config('app.temporary_login_cooldowns_enabled', false)
+                ? max(0, 5 - (int) $cooloff['station']->failed_login_attempts)
+                : 0;
             if ($remainingAttempts === 0) {
-                return $this->accessRevoked($request, 'Too many incorrect login codes. Your account is temporarily locked.');
+                if (! config('app.temporary_login_cooldowns_enabled', false)) {
+                    return back()->withErrors(['otp' => 'The code is invalid or expired. Request a new login code and try again.']);
+                }
+
+                return $this->loginBlockedResponse(
+                    $request,
+                    'Too many incorrect login codes. Your account is temporarily locked for five minutes.',
+                    field: 'otp',
+                    status: 429,
+                );
             }
 
             return back()->withErrors(['otp' => "The code is invalid or expired. {$remainingAttempts} failed attempt(s) remain before a five-minute cooldown."]);
         }
 
         if (! $station->is_active || $station->revoked_at || ! $station->access_expires_at || now()->greaterThanOrEqualTo($station->access_expires_at)) {
-            return $this->accessRevoked($request, 'Your account is inactive or expired. Contact a SuperAdmin to restore access.');
+            return $this->loginBlockedResponse(
+                $request,
+                'Your account is inactive or expired. Contact a SuperAdmin to restore access.',
+                field: 'otp',
+            );
         }
 
         $otpInvite->forceFill(['used_at' => now()])->save();
@@ -356,10 +385,21 @@ class PasswordlessAuthController extends Controller
         return 'Too many incorrect login codes. Try again after '.$until?->format('H:i T').'.';
     }
 
-    private function accessRevoked(Request $request, string $message): mixed
-    {
-        return $request->expectsJson()
-            ? response()->json(['message' => $message, 'code' => 'ACCESS_REVOKED'], 403)
-            : redirect()->route('invite.required')->with('status', $message);
+    private function loginBlockedResponse(
+        Request $request,
+        string $message,
+        string $field = 'email',
+        int $status = 403,
+    ): Response {
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $message, 'code' => 'LOGIN_BLOCKED'], $status);
+        }
+
+        $route = $field === 'otp' ? 'login.verify.form' : 'login';
+        $inputName = $field === 'otp' ? 'otp' : 'email';
+
+        return redirect()->route($route)
+            ->withInput($request->only($inputName))
+            ->withErrors([$field => $message]);
     }
 }

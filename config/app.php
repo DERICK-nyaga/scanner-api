@@ -43,6 +43,8 @@ return [
 
     // Temporary local-only page preview. Keep disabled outside local development.
     'local_page_access_bypass' => (bool) env('LOCAL_PAGE_ACCESS_BYPASS', false),
+    'temporary_login_cooldowns_enabled' => false,
+    'temporary_device_blocking_enabled' => false,
 
     /*
     |--------------------------------------------------------------------------

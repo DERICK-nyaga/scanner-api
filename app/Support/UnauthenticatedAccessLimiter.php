@@ -37,6 +37,16 @@ class UnauthenticatedAccessLimiter
     public function recordDeniedRequest(Request $request): array
     {
         $key = $this->identityKey($request);
+        if (! config('app.temporary_login_cooldowns_enabled', false)) {
+            Log::channel('single')->notice('UNAUTHENTICATED PROTECTED PAGE REQUEST', [
+                'path' => Str::limit($request->path(), 300, ''),
+                'ip' => $request->ip(),
+                'user_agent' => Str::limit((string) $request->userAgent(), 300, ''),
+                'device_key' => $key,
+            ]);
+
+            return ['cooling_down' => false, 'attempts' => 1, 'remaining_seconds' => 0];
+        }
         $cache = $this->cache();
 
         return $cache->lock("guest-access:{$key}:counter-lock", 5)->block(3, function () use ($request, $key, $cache): array {
@@ -104,6 +114,9 @@ class UnauthenticatedAccessLimiter
 
     public function remainingSeconds(Request $request): int
     {
+        if (! config('app.temporary_login_cooldowns_enabled', false)) {
+            return 0;
+        }
         $key = $this->identityKey($request);
         $untilTimestamp = $this->cache()->get("guest-access:{$key}:cooldown");
 
@@ -123,6 +136,10 @@ class UnauthenticatedAccessLimiter
 
     public function isDeviceBlacklisted(Request $request): bool
     {
+        if (! config('app.temporary_device_blocking_enabled', false)) {
+            return false;
+        }
+
         return $this->cache()->has('guest-access:blacklisted:device:'.$this->deviceFingerprint($request));
     }
 

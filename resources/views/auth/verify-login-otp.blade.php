@@ -17,6 +17,9 @@
             @if ($errors->any())
                 <div class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{{ $errors->first() }}</div>
             @endif
+            @if (!empty($loginError))
+                <div class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{{ $loginError }}</div>
+            @endif
 
             <form action="{{ route('login.verify.submit') }}" method="POST" class="space-y-4">
                 @csrf

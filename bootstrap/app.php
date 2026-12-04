@@ -42,6 +42,12 @@ return Application::configure(basePath: dirname(__DIR__))
                 ], 429, $exception->getHeaders());
             }
 
+            if ($request->routeIs('login.submit', 'login.verify.form', 'login.verify.submit')) {
+                return redirect()
+                    ->route('login')
+                    ->withErrors(['email' => 'Too many login attempts. Please wait before trying again.']);
+            }
+
             return redirect()
                 ->route('invite.required')
                 ->with('status', 'Too many requests. Please wait before trying again.');
