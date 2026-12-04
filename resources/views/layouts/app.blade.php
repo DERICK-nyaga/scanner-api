@@ -183,6 +183,8 @@
 
     <script>
     (() => {
+        if (!window.LaravelUser?.id) return;
+
         const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
         document.addEventListener('click', (event) => {
             const target = event.target instanceof Element ? event.target : event.target?.parentElement;

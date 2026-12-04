@@ -177,9 +177,13 @@ Route::get('/invite/{code}', [InviteAccessController::class, 'redeem'])
 Route::get('/access-revoked', function (Request $request, UnauthenticatedAccessLimiter $guestAccessLimiter) {
     $response = response()->view('auth.access-revoked', [
         'reason' => session('status') ?? 'An active internal referral link or account authorization is required.',
-        'cooldownRemainingSeconds' => $guestAccessLimiter->remainingSeconds($request),
-        'deviceBlocked' => $guestAccessLimiter->isDeviceBlacklisted($request),
-        'emailBlocked' => $guestAccessLimiter->currentEmailIsBlacklisted($request),
+        'cooldownRemainingSeconds' => config('app.temporary_login_cooldowns_enabled', false)
+            ? $guestAccessLimiter->remainingSeconds($request)
+            : 0,
+        'deviceBlocked' => config('app.temporary_device_blocking_enabled', false)
+            && $guestAccessLimiter->isDeviceBlacklisted($request),
+        'emailBlocked' => config('app.temporary_device_blocking_enabled', false)
+            && $guestAccessLimiter->currentEmailIsBlacklisted($request),
     ], 403);
 
     return $guestAccessLimiter->withDeviceCookie($response, $request);
