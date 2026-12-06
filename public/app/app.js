@@ -87,7 +87,6 @@ createApp({
     const masterInputText = ref('')
     const isOnline = ref(navigator.onLine)
     const isSyncing = ref(false)
-    const isReporting = ref(false)
     const dashboardUrl = window.dashboardUrl || '/dashboard'
     let scanner = null
     let lastCode = '', lastTime = 0
@@ -178,7 +177,7 @@ createApp({
         clearTimeout(barcodeTimeout)
         barcodeTimeout = setTimeout(() => {
           barcodeBuffer = ''
-        }, 120) // Fast character sequence window typical of scanner guns
+        }, 120)
       }
     }
 
@@ -488,69 +487,6 @@ createApp({
       return list
     })
 
-    async function sendDiscrepancyReport() {
-      if (!currentStationId.value) {
-        setStatus('Please select a station before dispatching reports.', 'error')
-        playAudioSignal('error')
-        return
-      }
-
-      const missing = unifiedRows.value.filter(r => r.matchStatus === 'missing').map(r => r.code)
-      const unexpected = unifiedRows.value.filter(r => r.matchStatus === 'unexpected').map(r => r.code)
-
-      if (missing.length === 0 && unexpected.length === 0) {
-        setStatus('Manifest reconciliation complete. No missing or unexpected items to report!', 'success')
-        playAudioSignal('success')
-        return
-      }
-
-      isReporting.value = true
-      setStatus('Dispatched discrepancy report compiling...', 'success')
-
-      try {
-        const res = await fetch(`/api/admin/stations/${currentStationId.value}/discrepancy-report`, {
-          method: 'POST',
-          headers: getTelemetryHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
-            station_id: currentStationId.value,
-            missing_items: missing,
-            unexpected_items: unexpected,
-            total_scanned: unifiedRows.value.filter(r => r.source === 'physical').length,
-            timestamp: now()
-          })
-        })
-
-        if (res.ok) {
-          setStatus(`Report sent successfully! (${missing.length} missing, ${unexpected.length} unexpected)`, 'success')
-          playAudioSignal('success')
-        } else {
-          throw new Error('Server returned error status.')
-        }
-      } catch (e) {
-        console.warn('API route unavailable, generating fallback mailto/SMS dispatch...', e)
-        const currentStationObj = stationsList.value.find(s => String(s.id) === String(currentStationId.value))
-        const stationName = currentStationObj ? currentStationObj.unique_identifier : `Station #${currentStationId.value}`
-
-        const reportBody = `DISCREPANCY REPORT: ${stationName}\n` +
-          `Time: ${now()}\n\n` +
-          `MISSING ITEMS (${missing.length}):\n${missing.join(', ') || 'None'}\n\n` +
-          `UNEXPECTED ITEMS (${unexpected.length}):\n${unexpected.join(', ') || 'None'}`
-
-        if (navigator.share) {
-          navigator.share({
-            title: `Discrepancy Report - ${stationName}`,
-            text: reportBody
-          }).catch(() => {})
-        } else {
-          navigator.clipboard.writeText(reportBody)
-          setStatus('Report copied to clipboard & queued for station dispatch!', 'success')
-        }
-        playAudioSignal('success')
-      } finally {
-        isReporting.value = false
-      }
-    }
-
     function addRow(code, method) {
       if (!currentStationId.value) {
         setStatus('Please select a station from the top dropdown first!', 'error')
@@ -770,8 +706,7 @@ createApp({
       mode, openMode, closeMode, typed, saveTyped,
       lastScan, sessionCount, statusMsg,
       masterInputText, loadMasterListFromText, clearMasterList,
-      isOnline, isSyncing, isReporting, dashboardUrl,
-      sendDiscrepancyReport
+      isOnline, isSyncing, dashboardUrl
     }
   },
   template: `
@@ -837,7 +772,7 @@ createApp({
             </div>
           </div>
 
-          <!-- Telemetry Counters & Discrepancy Button -->
+          <!-- Telemetry Counters -->
           <div class="flex items-center gap-2.5 w-full md:w-auto justify-end flex-wrap">
             <div class="flex items-center gap-1.5 bg-white/10 border border-white/10 px-3 py-1.5 rounded-xl text-xs font-semibold">
               <span class="text-teal-200">Scanned</span>
@@ -847,13 +782,6 @@ createApp({
               <span class="text-slate-300">Expected</span>
               <span class="bg-white/20 text-white font-bold px-2 py-0.5 rounded-md">{{ masterList.length }}</span>
             </div>
-
-            <button @click="sendDiscrepancyReport" :disabled="!currentStationId || isReporting" class="inline-flex items-center gap-1.5 bg-teal-500 hover:bg-teal-400 active:bg-teal-600 disabled:opacity-40 text-slate-950 font-bold px-3.5 py-1.5 rounded-xl text-xs shadow-sm transition cursor-pointer">
-              <svg class="w-3.5 h-3.5 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
-              </svg>
-              <span>{{ isReporting ? 'Sending...' : 'Send Discrepancy Report' }}</span>
-            </button>
           </div>
         </div>
       </header>
