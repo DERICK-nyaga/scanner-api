@@ -5,39 +5,39 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>@yield('title', 'PickUp Hub | Warehouse & Station Management')</title>
-    
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- Font Awesome Icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    
-    <!-- Google Fonts Inter -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: { sans: ['Inter', 'sans-serif'] },
-                    colors: {
-                        hub: {
-                            50: '#f0f7ff',
-                            100: '#e0effe',
-                            500: '#0284c7',
-                            600: '#0369a1',
-                            700: '#075985',
-                            800: '#0c4a6e',
-                            900: '#082f49',
+
+    @if (file_exists(public_path('build/manifest.json')) || file_exists(public_path('hot')))
+        @vite(['resources/css/app.css', 'resources/js/app.js'], null, ['nonce' => $cspNonce ?? ''])
+    @else
+        <script src="https://cdn.tailwindcss.com" nonce="{{ $cspNonce ?? '' }}"></script>
+        <script nonce="{{ $cspNonce ?? '' }}">
+            if (window.tailwind) {
+                window.tailwind.config = {
+                    theme: {
+                        extend: {
+                            fontFamily: { sans: ['Inter', 'sans-serif'] },
+                            colors: {
+                                hub: {
+                                    50: '#f0f7ff',
+                                    100: '#e0effe',
+                                    500: '#0284c7',
+                                    600: '#0369a1',
+                                    700: '#075985',
+                                    800: '#0c4a6e',
+                                    900: '#082f49',
+                                }
+                            }
                         }
                     }
-                }
+                };
             }
-        }
-    </script>
+        </script>
+    @endif
 
-    <!-- Global Dynamic User Context for Vue / PWA -->
-    <script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+    <script nonce="{{ $cspNonce ?? '' }}">
         window.LaravelUser = {
             id: @json(auth()->id()),
             name: @json(auth()->user()?->name),
@@ -48,7 +48,8 @@
         window.activeStationId = window.LaravelUser.station_id;
     </script>
 
-    <style>
+    <style nonce="{{ $cspNonce ?? '' }}">
+        body { font-family: 'Inter', sans-serif; }
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: #f1f5f9; }
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
@@ -60,33 +61,26 @@
 <body class="bg-slate-50 font-sans text-slate-800 antialiased min-h-screen flex flex-col">
     @php($layoutAccount = auth()->user())
 
-    <!-- APP CONTAINER -->
     <div id="app" class="flex-1 flex flex-col">
-
         @unless(request()->routeIs('invite.required'))
-        <!-- TOP NAVIGATION BAR -->
         <header class="bg-slate-900 text-white sticky top-0 z-30 shadow-md">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-                
-                <!-- Logo & Station Info -->
                 <div class="flex items-center space-x-3">
-                    <div class="w-9 h-9 rounded-lg bg-hub-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
+                    <div class="w-9 h-9 rounded-lg bg-sky-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
                         <i class="fa-solid fa-boxes-packing"></i>
                     </div>
                     <div>
                         <div class="flex items-center gap-2">
-                            {{-- <a href="{{ route('admin.dashboard') }}" class="font-bold tracking-tight text-white text-base hover:text-hub-300 transition">pickuphub.xyz</a> --}}
                             @if($layoutAccount instanceof \App\Models\Station)
                                 <span class="hidden sm:inline-block bg-slate-800 text-slate-300 text-[11px] px-2 py-0.5 rounded border border-slate-700 font-medium">{{ $layoutAccount->name }}</span>
                             @elseif(session('station_name'))
                                 <span class="hidden sm:inline-block bg-slate-800 text-slate-300 text-[11px] px-2 py-0.5 rounded border border-slate-700 font-medium">{{ session('station_name') }}</span>
                             @endif
                         </div>
-                        <p class="text-[11px] text-slate-400">Dispatch & Master Manifest Engine</p>
+                        <p class="text-[11px] text-slate-400">Dispatch &amp; Master Manifest Engine</p>
                     </div>
                 </div>
 
-                <!-- Navigation Links & User Profile Actions -->
                 <div class="flex items-center space-x-6">
                     <nav class="hidden md:flex items-center space-x-4 text-xs font-medium text-slate-300">
                         @if($layoutAccount && in_array($layoutAccount->role, ['admin', 'superadmin'], true) && !request()->routeIs('dashboard.index'))
@@ -111,7 +105,7 @@
                                 {{ $layoutAccount->email }}
                             </div>
                             <div class="flex items-center justify-end gap-1.5 mt-0.5">
-                                <span class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-hub-500/20 text-hub-300 border border-hub-500/30 uppercase tracking-wider">
+                                <span class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 uppercase tracking-wider">
                                     {{ $layoutAccount->role }}
                                 </span>
                             </div>
@@ -119,37 +113,40 @@
                     </div>
                     @endif
                 </div>
-
             </div>
         </header>
         @endunless
 
-        <!-- MAIN CONTENT CONTAINER -->
         <main class="flex-1 flex flex-col w-full">
-            
-            <!-- Session Alerts -->
             @if(session('success'))
-                <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs flex justify-between items-center shadow-sm">
+                <div data-session-alert class="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs flex justify-between items-center shadow-sm">
                     <span>{{ session('success') }}</span>
-                    <button type="button" class="text-emerald-600 hover:text-emerald-800 font-bold" onclick="this.parentElement.remove()">&times;</button>
+                    <button type="button" data-dismiss-alert class="text-emerald-600 hover:text-emerald-800 font-bold" aria-label="Dismiss alert">&times;</button>
                 </div>
             @endif
 
             @if(session('error'))
-                <div class="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-xs flex justify-between items-center shadow-sm">
+                <div data-session-alert class="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-xs flex justify-between items-center shadow-sm">
                     <span>{{ session('error') }}</span>
-                    <button type="button" class="text-red-600 hover:text-red-800 font-bold" onclick="this.parentElement.remove()">&times;</button>
+                    <button type="button" data-dismiss-alert class="text-red-600 hover:text-red-800 font-bold" aria-label="Dismiss alert">&times;</button>
                 </div>
             @endif
 
-            <!-- Yield Section Content -->
             @yield('content')
-
         </main>
     </div>
 
-    <!-- Global PWA Installation & Standalone Telemetry -->
-    <script>
+    <script nonce="{{ $cspNonce ?? '' }}">
+    (() => {
+        document.addEventListener('click', (event) => {
+            const btn = event.target instanceof Element ? event.target.closest('[data-dismiss-alert]') : null;
+            if (!btn) return;
+            btn.closest('[data-session-alert]')?.remove();
+        });
+    })();
+    </script>
+
+    <script nonce="{{ $cspNonce ?? '' }}">
     (() => {
         const isStandalone = window.matchMedia('(display-mode: standalone)').matches
             || window.navigator.standalone === true;
@@ -181,14 +178,14 @@
     })();
     </script>
 
-    <script>
+    <script nonce="{{ $cspNonce ?? '' }}">
     (() => {
         if (!window.LaravelUser?.id) return;
 
         const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
         document.addEventListener('click', (event) => {
             const target = event.target instanceof Element ? event.target : event.target?.parentElement;
-            const control = target?.closest('a[href], button, [role="button"], select, input, [onclick], [tabindex]') || target;
+            const control = target?.closest('a[href], button, [role="button"], select, input, [tabindex]') || target;
             if (!control || control === document.body || control === document.documentElement || control.dataset?.activityLog === 'off') return;
 
             const label = (control.getAttribute('aria-label') || control.title || control.innerText || control.textContent || control.name || control.tagName)
