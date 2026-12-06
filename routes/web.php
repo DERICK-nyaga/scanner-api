@@ -98,6 +98,14 @@ Route::middleware('workspace')->group(function () {
 Route::prefix('admin')->middleware(['workspace', 'administrator'])->group(function () {
     Route::get('/dashboard', [AdminController::class, 'dashboard'])->name('admin.dashboard');
 
+    // Web-prefixed JSON & CSV aliases for Discrepancy Report (prevents SPA/fallback HTML issues)
+    Route::get('/stations/{stationId}/discrepancy-report/preview', [AdminController::class, 'previewDiscrepancyReport'])
+        ->name('admin.stations.discrepancy-report.preview');
+    Route::post('/stations/{stationId}/discrepancy-report/send', [AdminController::class, 'sendDiscrepancyReport'])
+        ->name('admin.stations.discrepancy-report.send');
+    Route::get('/stations/{stationId}/discrepancy-report/export.csv', [AdminController::class, 'exportDiscrepancyReportCsv'])
+        ->name('admin.stations.discrepancy-report.export.csv');
+
     Route::get('/station-emails', [AdminController::class, 'indexStationEmails'])->name('admin.station-emails.index');
     Route::post('/station-emails', [AdminController::class, 'storeStationEmail'])->name('admin.station-emails.store');
     Route::delete('/station-emails/{id}', [AdminController::class, 'destroyStationEmail'])->name('admin.station-emails.destroy');
@@ -149,20 +157,17 @@ Route::prefix('admin')->middleware(['workspace', 'administrator'])->group(functi
 Route::get('/sms-console', [SmsConsoleController::class, 'index'])->middleware(['workspace', 'administrator'])->name('sms.console');
 
 Route::prefix('sms-console/api')->middleware(['workspace', 'administrator'])->name('sms.console.api.')->group(function () {
-    // Message templates CRUD
     Route::get('/templates', [SmsCampaignApiController::class, 'templates'])->name('templates.index');
     Route::post('/templates', [SmsCampaignApiController::class, 'storeTemplate'])->name('templates.store');
     Route::match(['put', 'patch'], '/templates/{template}', [SmsCampaignApiController::class, 'updateTemplate'])->name('templates.update');
     Route::delete('/templates/{template}', [SmsCampaignApiController::class, 'destroyTemplate'])->name('templates.destroy');
 
-    // Campaigns CRUD
     Route::get('/campaigns', [SmsCampaignApiController::class, 'index'])->name('campaigns.index');
     Route::post('/campaigns', [SmsCampaignApiController::class, 'store'])->name('campaigns.store');
     Route::get('/campaigns/{campaign}', [SmsCampaignApiController::class, 'show'])->name('campaigns.show');
     Route::match(['put', 'patch'], '/campaigns/{campaign}', [SmsCampaignApiController::class, 'update'])->name('campaigns.update');
     Route::delete('/campaigns/{campaign}', [SmsCampaignApiController::class, 'destroy'])->name('campaigns.destroy');
 
-    // Masterlist upload/reset, batch dispatch, audit & contacts
     Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist'])->name('campaigns.masterlist');
     Route::post('/campaigns/{campaign}/send', [SmsCampaignApiController::class, 'sendBatches'])->name('campaigns.send');
     Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit'])->name('campaigns.audit');
@@ -193,8 +198,6 @@ Route::get('/access-revoked', function (Request $request, UnauthenticatedAccessL
 Route::view('/admin/security-blacklist', 'admin.security-blacklist')
     ->name('admin.security-blacklist');
 
-// TEMPORARY DEV/TEST MODE: auth and active.user removed.
-// Restore ['auth', 'active.user', 'log.activity'] later.
 Route::middleware(['workspace', 'administrator'])->group(function () {
     Route::view('/admin/access-dashboard', 'admin.access-dashboard')
         ->name('admin.access.dashboard');
@@ -212,6 +215,13 @@ Route::get('/app/{any?}', function () {
 })->where('any', '.*')->middleware('workspace')->name('app.main');
 
 Route::fallback(function (Request $request, UnauthenticatedAccessLimiter $guestAccessLimiter) {
+    if ($request->expectsJson() || $request->is('api/*')) {
+        return response()->json([
+            'message' => 'Endpoint not found.',
+            'path' => '/'.$request->path(),
+        ], 404);
+    }
+
     if (Auth::guard('station')->check() || Auth::guard('web')->check()) {
         return redirect()->route('dashboard.index');
     }
@@ -228,9 +238,7 @@ Route::fallback(function (Request $request, UnauthenticatedAccessLimiter $guestA
                 : 'This URL is not available. Sign in with an authorized station account.');
     }
 
-    $response = $request->expectsJson() || $request->is('api/*')
-        ? response()->json(['message' => $message, 'code' => 'ACCESS_REVOKED'], 403)
-        : redirect()->route('invite.required')->with('status', $message);
+    $response = redirect()->route('invite.required')->with('status', $message);
 
     return $guestAccessLimiter->withDeviceCookie($response, $request);
 });
