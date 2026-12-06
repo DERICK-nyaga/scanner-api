@@ -94,6 +94,10 @@
                 $otpAlreadySent = $ret->pickup !== null
                     && ! $ret->pickup->otp_verified
                     && ($ret->pickup->otp_sent_at !== null || ! empty($ret->pickup->otp_hash) || ! empty($ret->pickup->otp_code));
+                $otpExpired = $ret->pickup !== null
+                    && ! $ret->pickup->otp_verified
+                    && $ret->pickup->otp_expires_at !== null
+                    && \Carbon\Carbon::now('Africa/Nairobi')->greaterThan($ret->pickup->otp_expires_at);
                 $otpBatchKey = '';
                 if ($otpAlreadySent && $ret->pickup) {
                     $otpBatchKey = ! empty($ret->pickup->otp_code)
@@ -119,6 +123,7 @@
                  data-linehaul-id="{{ $linehaulId }}"
                  data-linehaul-key="{{ $linehaulKey }}"
                  data-otp-sent="{{ $otpAlreadySent ? '1' : '0' }}"
+                 data-otp-expired="{{ $otpExpired ? '1' : '0' }}"
                  data-otp-batch-key="{{ $otpBatchKey }}"
                  data-pickup-id="{{ $ret->pickup?->id ?? '' }}"
                  data-agent-name-attr="{{ $ret->pickup?->agent_name ?? '' }}"
@@ -179,6 +184,9 @@
                         @if($ret->pickup->otp_verified)
                             <span class="mt-1 inline-block text-[10px] font-semibold uppercase text-emerald-700" data-otp-locked-badge>Handover verified · locked</span>
                         @else
+                            @if($otpExpired)
+                                <span class="mt-1 inline-block rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-900" data-otp-expired-badge>OTP Expired</span>
+                            @endif
                             <div class="mt-2 flex flex-wrap items-center gap-2" data-pickup-actions>
                                 <button type="button"
                                         class="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -190,7 +198,8 @@
                                         data-station-id-value="{{ $ret->station_id ?? '' }}"
                                         data-station-name-value="{{ $stationName }}"
                                         data-agent-name-value="{{ $ret->pickup->agent_name }}"
-                                        data-agent-phone-value="{{ $ret->pickup->agent_phone }}">
+                                        data-agent-phone-value="{{ $ret->pickup->agent_phone }}"
+                                        data-otp-expired-value="{{ $otpExpired ? '1' : '0' }}">
                                     Verify OTP
                                 </button>
                                 <button type="button"
@@ -266,6 +275,10 @@
                         $otpAlreadySent = $ret->pickup !== null
                             && ! $ret->pickup->otp_verified
                             && ($ret->pickup->otp_sent_at !== null || ! empty($ret->pickup->otp_hash) || ! empty($ret->pickup->otp_code));
+                        $otpExpired = $ret->pickup !== null
+                            && ! $ret->pickup->otp_verified
+                            && $ret->pickup->otp_expires_at !== null
+                            && \Carbon\Carbon::now('Africa/Nairobi')->greaterThan($ret->pickup->otp_expires_at);
                         $otpBatchKey = '';
                         if ($otpAlreadySent && $ret->pickup) {
                             $otpBatchKey = ! empty($ret->pickup->otp_code)
@@ -291,6 +304,7 @@
                         data-linehaul-id="{{ $linehaulId }}"
                         data-linehaul-key="{{ $linehaulKey }}"
                         data-otp-sent="{{ $otpAlreadySent ? '1' : '0' }}"
+                        data-otp-expired="{{ $otpExpired ? '1' : '0' }}"
                         data-otp-batch-key="{{ $otpBatchKey }}"
                         data-pickup-id="{{ $ret->pickup?->id ?? '' }}"
                         data-agent-name-attr="{{ $ret->pickup?->agent_name ?? '' }}"
@@ -342,6 +356,9 @@
                                 @if($ret->pickup->otp_verified)
                                     <span class="mt-1 inline-block text-[10px] font-semibold uppercase text-emerald-700" data-otp-locked-badge>Handover verified · locked</span>
                                 @else
+                                    @if($otpExpired)
+                                        <span class="mt-1 inline-block rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-900" data-otp-expired-badge>OTP Expired</span>
+                                    @endif
                                     <div class="mt-2 flex flex-wrap items-center gap-1.5" data-pickup-actions>
                                         <button type="button"
                                                 class="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -353,7 +370,8 @@
                                                 data-station-id-value="{{ $ret->station_id ?? '' }}"
                                                 data-station-name-value="{{ $stationName }}"
                                                 data-agent-name-value="{{ $ret->pickup->agent_name }}"
-                                                data-agent-phone-value="{{ $ret->pickup->agent_phone }}">
+                                                data-agent-phone-value="{{ $ret->pickup->agent_phone }}"
+                                                data-otp-expired-value="{{ $otpExpired ? '1' : '0' }}">
                                             Verify OTP
                                         </button>
                                         <button type="button"
@@ -483,6 +501,12 @@
         <form id="return-otp-form" class="space-y-4 p-4 sm:p-5">
             <input type="hidden" id="return-otp-pickup-id">
             <div id="return-otp-notice" class="hidden rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800" role="status"></div>
+            <div id="return-otp-expired-box" class="hidden rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2" role="alert">
+                <div class="flex items-start gap-2">
+                    <i class="fa-solid fa-clock-rotate-left text-amber-600 mt-0.5 shrink-0"></i>
+                    <p id="return-otp-expired-text" class="leading-relaxed font-medium">This handover OTP has expired. Click Resend OTP below to get a fresh code and process the package(s).</p>
+                </div>
+            </div>
             <div id="return-otp-incomplete-warning" class="hidden rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2" role="alert">
                 <div class="flex items-start gap-2">
                     <i class="fa-solid fa-triangle-exclamation text-amber-600 mt-0.5 shrink-0"></i>
@@ -498,9 +522,15 @@
                 <input id="return-handover-otp" name="otp" type="text" inputmode="numeric" pattern="[0-9A-Za-z]{4,8}" maxlength="8" required autocomplete="one-time-code" placeholder="Enter 6-digit OTP" class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-center font-mono text-base font-bold tracking-widest text-slate-900 placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-200">
             </div>
             <div id="return-otp-error" class="hidden rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800" role="alert"></div>
-            <div class="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
-                <button type="button" id="cancel-return-otp" class="w-full sm:w-auto rounded-xl bg-slate-100 px-4 py-3 sm:py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-200">Cancel</button>
-                <button type="submit" id="submit-return-otp" class="w-full sm:w-auto rounded-xl bg-emerald-600 px-4 py-3 sm:py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-wait disabled:opacity-60">Confirm Handover</button>
+            <div class="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center sm:justify-between">
+                <button type="button" id="resend-return-otp" class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:cursor-wait disabled:opacity-60 transition">
+                    <i class="fa-solid fa-rotate-right"></i>
+                    <span>Resend OTP</span>
+                </button>
+                <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                    <button type="button" id="cancel-return-otp" class="w-full sm:w-auto rounded-xl bg-slate-100 px-4 py-3 sm:py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-200">Cancel</button>
+                    <button type="submit" id="submit-return-otp" class="w-full sm:w-auto rounded-xl bg-emerald-600 px-4 py-3 sm:py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-wait disabled:opacity-60">Confirm Handover</button>
+                </div>
             </div>
         </form>
     </div>
@@ -552,13 +582,17 @@
     const otpAgentSummary = document.getElementById('otp-agent-summary');
     const otpStationSummary = document.getElementById('otp-station-summary');
     const otpNoticeBox = document.getElementById('return-otp-notice');
+    const otpExpiredBox = document.getElementById('return-otp-expired-box');
+    const otpExpiredText = document.getElementById('return-otp-expired-text');
     const otpIncompleteWarning = document.getElementById('return-otp-incomplete-warning');
     const otpIncompleteText = document.getElementById('return-otp-incomplete-text');
     const selectAllOtpBatchBtn = document.getElementById('select-all-otp-batch-btn');
     const selectAllOtpBatchLabel = document.getElementById('select-all-otp-batch-label');
+    const resendOtpButton = document.getElementById('resend-return-otp');
     const otpErrorBox = document.getElementById('return-otp-error');
     const submitOtpButton = document.getElementById('submit-return-otp');
     const verifyOtpUrlTemplate = @json(route('api.operations.returns.verify-otp', ['pickupId' => '__PICKUP_ID__']));
+    const resendOtpUrlTemplate = @json(route('api.operations.returns.resend-otp', ['pickupId' => '__PICKUP_ID__']));
 
     let activeReturnedPackageId = null;
     let activeTargetPackageIds = [];
@@ -589,6 +623,26 @@
         alertBox.className = 'rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-medium text-rose-800';
         alertBox.textContent = message;
         alertBox.classList.remove('hidden');
+    }
+
+    function showTopSuccessAlert(message) {
+        if (!alertBox) return;
+        alertBox.className = 'rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-800';
+        alertBox.textContent = message;
+        alertBox.classList.remove('hidden');
+    }
+
+    function showExpiredNotice(customMessage = '') {
+        if (!otpExpiredBox) return;
+        if (otpExpiredText && customMessage) {
+            otpExpiredText.textContent = customMessage;
+        }
+        otpExpiredBox.classList.remove('hidden');
+    }
+
+    function hideExpiredNotice() {
+        if (!otpExpiredBox) return;
+        otpExpiredBox.classList.add('hidden');
     }
 
     function anyModalOpen() {
@@ -625,9 +679,6 @@
         return checked ? getCheckboxLinehaulKey(checked) : null;
     }
 
-    /**
-     * Validates that if packages span multiple stations, every selected package shares the same non-empty linehaul.
-     */
     function validateLinehaulConsistency(packageIds) {
         const stationLinehaulMap = new Map();
         const distinctLinehauls = new Set();
@@ -661,9 +712,6 @@
         return { valid: true, message: '' };
     }
 
-    /**
-     * Checks whether any order numbers sharing the same pending OTP batch were left unselected.
-     */
     function findMissingOtpBatchSiblings(selectedIds, anchorPackageId = null) {
         const selectedSet = new Set(selectedIds.map((id) => String(id)));
         if (anchorPackageId) {
@@ -753,6 +801,7 @@
         stationName = '',
         agentName = '',
         agentPhone = '',
+        otpExpired = false,
         noticeMessage = '',
         batchCheck = null,
     }) {
@@ -776,6 +825,12 @@
                 otpNoticeBox.textContent = '';
                 otpNoticeBox.classList.add('hidden');
             }
+        }
+
+        if (otpExpired) {
+            showExpiredNotice('This handover OTP has expired. Click Resend OTP below to get a fresh code and process the package(s).');
+        } else {
+            hideExpiredNotice();
         }
 
         if (batchCheck && batchCheck.hasMissing) {
@@ -804,6 +859,7 @@
                     stationName: row.dataset.stationName || '',
                     agentName: row.dataset.agentNameAttr || row.querySelector('[data-agent-name]')?.textContent?.trim() || '',
                     agentPhone: row.dataset.agentPhoneAttr || row.querySelector('[data-agent-phone]')?.textContent?.trim() || '',
+                    otpExpired: row.dataset.otpExpired === '1',
                 };
             }
 
@@ -816,6 +872,7 @@
                     stationName: otpBtn.dataset.stationNameValue || row.dataset.stationName || '',
                     agentName: otpBtn.dataset.agentNameValue || '',
                     agentPhone: otpBtn.dataset.agentPhoneValue || '',
+                    otpExpired: otpBtn.dataset.otpExpiredValue === '1' || row.dataset.otpExpired === '1',
                 };
             }
         }
@@ -979,6 +1036,7 @@
             otpNoticeBox.textContent = '';
             otpNoticeBox.classList.add('hidden');
         }
+        hideExpiredNotice();
         hideIncompleteBatchWarning();
         otpForm.reset();
     }
@@ -987,20 +1045,20 @@
         const normalizedIds = [...new Set(packageIds.map((id) => String(id)).filter(Boolean))];
         if (normalizedIds.length === 0) return;
 
-        // Enforce linehaul consistency check when assigning/sending OTP across multiple stations
         const linehaulCheck = validateLinehaulConsistency(normalizedIds);
         if (!linehaulCheck.valid) {
             showTopErrorAlert(linehaulCheck.message);
             return;
         }
 
-        // Guard: if any target package already has an unverified OTP sent, redirect straight to Verify OTP modal
         const existingOtp = findAlreadySentOtpContext(normalizedIds);
         if (existingOtp && existingOtp.pickupId) {
             const batchCheck = findMissingOtpBatchSiblings(normalizedIds, existingOtp.returnedPackageId);
             openVerifyOtpModalWithContext({
                 ...existingOtp,
-                noticeMessage: 'OTP already sent for this package. Enter the handover OTP to complete verification.',
+                noticeMessage: existingOtp.otpExpired
+                    ? ''
+                    : 'OTP already sent for this package. Enter the handover OTP to complete verification.',
                 batchCheck,
             });
             return;
@@ -1042,12 +1100,14 @@
         const stationNameVal = parentItem?.dataset.stationName || '';
         const stationKeyVal = stationNameVal.trim().toLowerCase();
         const linehaulKeyVal = (parentItem?.dataset.linehaulKey || parentItem?.dataset.linehaulId || '').trim().toUpperCase();
+        const isExpired = Boolean(pickupPayload && !pickupPayload.otp_verified && pickupPayload.otp_expired);
 
         if (parentItem) {
             parentItem.dataset.pickupId = pickupId ? String(pickupId) : '';
             parentItem.dataset.agentNameAttr = String(pickupPayload?.agent_name || '');
             parentItem.dataset.agentPhoneAttr = String(pickupPayload?.agent_phone || '').trim().toLowerCase();
             parentItem.dataset.otpSent = pickupPayload && !pickupPayload.otp_verified ? '1' : '0';
+            parentItem.dataset.otpExpired = isExpired ? '1' : '0';
             if (!pickupPayload || pickupPayload.otp_verified) {
                 parentItem.dataset.otpBatchKey = '';
             }
@@ -1103,6 +1163,16 @@
             return;
         }
 
+        if (isExpired) {
+            const expiredBadge = document.createElement('span');
+            expiredBadge.className = 'mt-1 inline-block rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-900';
+            expiredBadge.dataset.otpExpiredBadge = '';
+            expiredBadge.textContent = 'OTP Expired';
+            container.append(agentName, agentPhone, expiredBadge);
+        } else {
+            container.append(agentName, agentPhone);
+        }
+
         const actionsWrap = document.createElement('div');
         actionsWrap.className = isMobileCard
             ? 'mt-2 flex flex-wrap items-center gap-2'
@@ -1123,6 +1193,7 @@
         verifyBtn.dataset.stationNameValue = stationNameVal;
         verifyBtn.dataset.agentNameValue = pickupPayload.agent_name;
         verifyBtn.dataset.agentPhoneValue = pickupPayload.agent_phone;
+        verifyBtn.dataset.otpExpiredValue = isExpired ? '1' : '0';
         verifyBtn.textContent = 'Verify OTP';
 
         const editButton = document.createElement('button');
@@ -1139,15 +1210,17 @@
         editButton.textContent = 'Edit pickup details';
 
         actionsWrap.append(verifyBtn, editButton);
-        container.append(agentName, agentPhone, actionsWrap);
+        container.append(actionsWrap);
     }
 
     function markPickupVerified(container) {
         const parentItem = container.closest('[data-return-item]');
         if (parentItem) {
             parentItem.dataset.otpSent = '0';
+            parentItem.dataset.otpExpired = '0';
             parentItem.dataset.otpBatchKey = '';
         }
+        container.querySelector('[data-otp-expired-badge]')?.remove();
         container.querySelector('[data-pickup-actions]')?.remove();
         if (!container.querySelector('[data-otp-locked-badge]')) {
             const lockedBadge = document.createElement('span');
@@ -1215,6 +1288,7 @@
         const stationKey = (record.station_key || stationName).trim().toLowerCase();
         const linehaulId = String(record.linehaul_id ?? item.dataset.linehaulId ?? '').trim();
         const linehaulKey = (record.linehaul_key || linehaulId).trim().toUpperCase();
+        const nextExpired = Boolean(record.pickup && !record.pickup.otp_verified && record.pickup.otp_expired);
 
         item.dataset.stationId = record.station_id ? String(record.station_id) : (item.dataset.stationId || '');
         item.dataset.stationName = stationName;
@@ -1223,6 +1297,7 @@
         item.dataset.linehaulKey = linehaulKey;
         item.dataset.sendState = record.report_sent_at ? 'sent' : 'pending';
         item.dataset.otpSent = record.otp_already_sent ? '1' : '0';
+        item.dataset.otpExpired = nextExpired ? '1' : '0';
         item.dataset.otpBatchKey = record.otp_batch_key || '';
         item.dataset.pickupId = record.pickup?.id ? String(record.pickup.id) : '';
         item.dataset.agentNameAttr = String(record.pickup?.agent_name || '');
@@ -1248,11 +1323,17 @@
             const currentAgent = pickupContainer.querySelector('[data-agent-name]')?.textContent.trim() || '';
             const currentPhone = pickupContainer.querySelector('[data-agent-phone]')?.textContent.trim() || '';
             const currentVerified = Boolean(pickupContainer.querySelector('[data-otp-locked-badge]'));
+            const currentExpiredBadge = Boolean(pickupContainer.querySelector('[data-otp-expired-badge]'));
             const nextAgent = record.pickup?.agent_name || '';
             const nextPhone = record.pickup?.agent_phone || '';
             const nextVerified = Boolean(record.pickup?.otp_verified);
 
-            if (currentAgent !== nextAgent || currentPhone !== nextPhone || currentVerified !== nextVerified) {
+            if (
+                currentAgent !== nextAgent
+                || currentPhone !== nextPhone
+                || currentVerified !== nextVerified
+                || currentExpiredBadge !== nextExpired
+            ) {
                 renderPickupContainer(pickupContainer, record.pickup, record.pickup?.id || '', recordId);
             }
         }
@@ -1365,6 +1446,80 @@
         otpCodeInput.focus();
     });
 
+    resendOtpButton?.addEventListener('click', async () => {
+        const pickupId = otpPickupIdInput.value;
+        if (!pickupId) return;
+
+        const resendLabel = resendOtpButton.querySelector('span');
+        const originalText = resendLabel ? resendLabel.textContent : 'Resend OTP';
+        resendOtpButton.disabled = true;
+        if (resendLabel) resendLabel.textContent = 'Resending...';
+        otpErrorBox.classList.add('hidden');
+
+        try {
+            const endpoint = resendOtpUrlTemplate.replace('__PICKUP_ID__', encodeURIComponent(pickupId));
+            const currentChecked = selectedPackageIds();
+            const matchingCheckedIds = [...new Set([
+                ...currentChecked.filter((pkgId) => {
+                    const row = document.querySelector(`[data-return-item="${CSS.escape(String(pkgId))}"]`);
+                    if (!row) return false;
+                    const rowAgentPhone = (row.dataset.agentPhoneAttr || '').trim().toLowerCase();
+                    return !activeOtpAgentPhone || rowAgentPhone === activeOtpAgentPhone;
+                }),
+                ...(activeReturnedPackageId ? [String(activeReturnedPackageId)] : []),
+            ])].map((id) => Number(id));
+
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+                },
+                body: JSON.stringify({
+                    package_ids: matchingCheckedIds,
+                }),
+            });
+            const result = await response.json();
+
+            if (!response.ok) {
+                const validationError = result.errors ? Object.values(result.errors).flat()[0] : null;
+                throw new Error(validationError || result.message || 'Unable to resend OTP.');
+            }
+
+            const refreshedIds = Array.isArray(result.package_ids) && result.package_ids.length > 0
+                ? result.package_ids.map((id) => String(id))
+                : (activeReturnedPackageId ? [String(activeReturnedPackageId)] : []);
+
+            refreshedIds.forEach((pkgId) => {
+                document.querySelectorAll(`[data-return-item="${CSS.escape(pkgId)}"]`).forEach((item) => {
+                    item.dataset.otpSent = '1';
+                    item.dataset.otpExpired = '0';
+                    item.querySelector('[data-otp-expired-badge]')?.remove();
+                    item.querySelectorAll('[data-verify-return-otp]').forEach((btn) => {
+                        btn.dataset.otpExpiredValue = '0';
+                    });
+                });
+            });
+
+            hideExpiredNotice();
+            if (otpNoticeBox) {
+                otpNoticeBox.textContent = result.message || 'A fresh OTP has been sent. Enter the new code below.';
+                otpNoticeBox.classList.remove('hidden');
+            }
+            otpCodeInput.value = '';
+            otpCodeInput.focus();
+            showTopSuccessAlert(result.message || 'A fresh OTP has been sent.');
+        } catch (error) {
+            otpErrorBox.textContent = error.message || 'A network error prevented resending the OTP.';
+            otpErrorBox.classList.remove('hidden');
+        } finally {
+            resendOtpButton.disabled = false;
+            if (resendLabel) resendLabel.textContent = originalText;
+        }
+    });
+
     adminMassAssignToggle?.addEventListener('change', () => {
         updateSelection();
     });
@@ -1467,7 +1622,9 @@
             const batchCheck = findMissingOtpBatchSiblings(selectedIds, existingOtp.returnedPackageId);
             openVerifyOtpModalWithContext({
                 ...existingOtp,
-                noticeMessage: 'OTP already sent for this package. Enter the handover OTP to complete verification.',
+                noticeMessage: existingOtp.otpExpired
+                    ? ''
+                    : 'OTP already sent for this package. Enter the handover OTP to complete verification.',
                 batchCheck,
             });
             return;
@@ -1509,6 +1666,7 @@
                 stationName: otpButton.dataset.stationNameValue || container?.dataset.stationName || '',
                 agentName: otpButton.dataset.agentNameValue || 'assigned agent',
                 agentPhone: otpButton.dataset.agentPhoneValue || '',
+                otpExpired: otpButton.dataset.otpExpiredValue === '1' || container?.dataset.otpExpired === '1',
                 batchCheck,
             });
             return;
@@ -1616,6 +1774,16 @@
             });
             const result = await response.json();
 
+            if (response.status === 422 && result.otp_expired) {
+                showExpiredNotice(result.message || 'This handover OTP has expired. Click Resend OTP below to get a fresh code.');
+                if (activeReturnedPackageId) {
+                    document.querySelectorAll(`[data-return-item="${CSS.escape(activeReturnedPackageId)}"]`).forEach((item) => {
+                        item.dataset.otpExpired = '1';
+                    });
+                }
+                throw new Error(result.message || 'This handover OTP has expired.');
+            }
+
             if (response.status === 422 && result.incomplete_otp_batch) {
                 const requiredIds = Array.isArray(result.required_package_ids)
                     ? result.required_package_ids.map((id) => String(id))
@@ -1649,6 +1817,7 @@
             verifiedIds.forEach((pkgId) => {
                 document.querySelectorAll(`[data-return-item="${CSS.escape(pkgId)}"]`).forEach((item) => {
                     item.dataset.otpSent = '0';
+                    item.dataset.otpExpired = '0';
                     item.dataset.otpBatchKey = '';
 
                     const pickupContainer = item.querySelector('[data-pickup-container]');
@@ -1691,9 +1860,7 @@
             updateSelection();
             applyFilters();
 
-            alertBox.className = 'rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-800';
-            alertBox.textContent = result.message || 'Handover OTP verified and pickup details locked.';
-            alertBox.classList.remove('hidden');
+            showTopSuccessAlert(result.message || 'Handover OTP verified and pickup details locked.');
             closeOtpModal();
         } catch (error) {
             otpErrorBox.textContent = error.message || 'A network error prevented verifying the OTP.';
@@ -1791,6 +1958,7 @@
                     stationName: result.station_name || '',
                     agentName: result.pickup?.agent_name || '',
                     agentPhone: result.pickup?.agent_phone || '',
+                    otpExpired: Boolean(result.pickup?.otp_expired),
                     batchCheck,
                 });
                 otpErrorBox.textContent = result.message || 'OTP already sent for this package.';
@@ -1831,9 +1999,7 @@
                 refreshSearchBlobForPackage(activeReturnedPackageId);
             }
 
-            alertBox.className = 'rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-800';
-            alertBox.textContent = result.message;
-            alertBox.classList.remove('hidden');
+            showTopSuccessAlert(result.message);
             closePickupEditModal();
             updateSelection();
         } catch (error) {
@@ -1869,9 +2035,7 @@
                 throw new Error(validationError || result.message || 'The package list could not be sent.');
             }
 
-            alertBox.className = 'rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-800';
-            alertBox.textContent = result.message;
-            alertBox.classList.remove('hidden');
+            showTopSuccessAlert(result.message);
 
             sentPackageIds.forEach((packageId) => {
                 document.querySelectorAll(`[data-return-item="${CSS.escape(packageId)}"]`).forEach((item) => {
