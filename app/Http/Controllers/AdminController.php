@@ -2,7 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\LoginOtpMail;
+use App\Mail\ReturnPickupOtpMail;
+use App\Mail\StationDiscrepancyReportMail;
+use App\Mail\VerifiedReturnPickupMail;
 use App\Models\DeliveryNote;
+use App\Models\DiscrepancyReportLog;
 use App\Models\MasterList;
 use App\Models\PublishedAuditLog;
 use App\Models\ReturnedPackage;
@@ -24,6 +29,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AdminController extends Controller
 {
@@ -43,6 +49,627 @@ class AdminController extends Controller
     protected function isPrivilegedAccount($account): bool
     {
         return $account && in_array($account->role, ['admin', 'superadmin'], true);
+    }
+
+    /**
+     * Resolve the authenticated actor into nullable user_id and station_id values
+     * so foreign key constraints on users vs. stations never collide.
+     *
+     * @return array{user_id: int|null, station_id: int|null}
+     */
+    private function resolveActorColumns($account): array
+    {
+        if ($account instanceof Station) {
+            return [
+                'user_id' => null,
+                'station_id' => (int) $account->id,
+            ];
+        }
+
+        if ($account instanceof User && User::whereKey($account->id)->exists()) {
+            return [
+                'user_id' => (int) $account->id,
+                'station_id' => null,
+            ];
+        }
+
+        return [
+            'user_id' => null,
+            'station_id' => null,
+        ];
+    }
+
+    protected function hasDeliverableEmailDomain(string $email): bool
+    {
+        $domain = strtolower(trim((string) substr(strrchr($email, '@') ?: '', 1)));
+        if ($domain === '') {
+            return false;
+        }
+
+        if (! function_exists('checkdnsrr')) {
+            return true;
+        }
+
+        return @checkdnsrr($domain, 'MX') || @checkdnsrr($domain, 'A');
+    }
+
+    /**
+     * Safely coerce an arbitrary input array of scalar/string values into
+     * clean trimmed strings without throwing validation errors on numeric or special characters.
+     *
+     * @return array<int, string>
+     */
+    protected function normalizeScanCodeList(mixed $items): array
+    {
+        if (! is_array($items)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($items as $item) {
+            if (is_scalar($item) || (is_object($item) && method_exists($item, '__toString'))) {
+                $trimmed = trim((string) $item);
+                if ($trimmed !== '') {
+                    $normalized[] = $trimmed;
+                }
+            }
+        }
+
+        return array_values(array_unique($normalized));
+    }
+
+    /**
+     * Validate whether a scanned or master-list code matches:
+     * - Order number: 9 digits starting with 3 and ending with 5 (e.g. 357478385)
+     * - Tracking number (TN): (JE|JKE|DS|JG)-(3 letters or 2 letters+1 digit)-(9-digit order #)-(4 digits)
+     */
+    protected function isValidOrderOrTn(string $code): bool
+    {
+        $normalized = strtoupper(trim($code));
+        if ($normalized === '') {
+            return false;
+        }
+
+        $orderPattern = '3\d{7}5';
+
+        return preg_match('/^'.$orderPattern.'$/D', $normalized) === 1
+            || preg_match('/^(?:JE|JKE|DS|JG)-(?:[A-Z]{3}|[A-Z]{2}\d)-'.$orderPattern.'-\d{4}$/D', $normalized) === 1;
+    }
+
+    /**
+     * Build reconciled discrepancy lists and filter invalid scans/typos for a station.
+     *
+     * @param  array<int, mixed>  $rawMissingOverride
+     * @param  array<int, mixed>  $rawUnexpectedOverride
+     * @param  array<int, mixed>  $rawFilteredOverride
+     * @return array{
+     *     missing: array<int, string>,
+     *     unexpected: array<int, string>,
+     *     filtered_invalid: array<int, string>,
+     *     valid_scanned_count: int,
+     *     discrepancy_rows: array<int, array<string, string>>
+     * }
+     */
+    protected function buildStationDiscrepancyPayload(
+        Station $station,
+        array $rawMissingOverride = [],
+        bool $hasMissingOverride = false,
+        array $rawUnexpectedOverride = [],
+        bool $hasUnexpectedOverride = false,
+        array $rawFilteredOverride = []
+    ): array {
+        $filteredInvalid = [];
+        $recordInvalid = static function (string $raw) use (&$filteredInvalid): void {
+            $upper = strtoupper(trim($raw));
+            if ($upper !== '' && ! in_array($upper, $filteredInvalid, true)) {
+                $filteredInvalid[] = $upper;
+            }
+        };
+
+        foreach ($this->normalizeScanCodeList($rawFilteredOverride) as $badCode) {
+            $recordInvalid($badCode);
+        }
+
+        $masterCodes = MasterList::query()
+            ->where('station_id', $station->id)
+            ->where('is_active', true)
+            ->pluck('tracking_number')
+            ->map(static fn ($code): string => strtoupper(trim((string) $code)))
+            ->filter(fn (string $code): bool => $code !== '' && $this->isValidOrderOrTn($code))
+            ->unique()
+            ->values();
+
+        $activeScans = ScanLog::query()
+            ->where('station_id', $station->id)
+            ->where('is_archived', false)
+            ->pluck('tracking_number')
+            ->map(static fn ($code): string => strtoupper(trim((string) $code)))
+            ->filter(static fn (string $code): bool => $code !== '')
+            ->unique()
+            ->values();
+
+        $validScannedSet = [];
+        foreach ($activeScans as $scanCode) {
+            if ($this->isValidOrderOrTn($scanCode)) {
+                $validScannedSet[$scanCode] = true;
+            } else {
+                $recordInvalid($scanCode);
+            }
+        }
+
+        if ($hasUnexpectedOverride) {
+            $unexpected = [];
+            foreach ($this->normalizeScanCodeList($rawUnexpectedOverride) as $item) {
+                $upper = strtoupper($item);
+                if ($this->isValidOrderOrTn($upper) && ! in_array($upper, $unexpected, true)) {
+                    $unexpected[] = $upper;
+                } elseif (! $this->isValidOrderOrTn($upper)) {
+                    $recordInvalid($upper);
+                }
+            }
+        } else {
+            $masterLookup = array_flip($masterCodes->all());
+            $unexpected = array_values(array_filter(
+                array_keys($validScannedSet),
+                static fn (string $code): bool => ! isset($masterLookup[$code])
+            ));
+        }
+
+        if ($hasMissingOverride) {
+            $missing = [];
+            foreach ($this->normalizeScanCodeList($rawMissingOverride) as $item) {
+                $upper = strtoupper($item);
+                if ($this->isValidOrderOrTn($upper) && ! in_array($upper, $missing, true)) {
+                    $missing[] = $upper;
+                } elseif (! $this->isValidOrderOrTn($upper)) {
+                    $recordInvalid($upper);
+                }
+            }
+        } else {
+            $missing = $masterCodes
+                ->reject(static fn (string $code): bool => isset($validScannedSet[$code]))
+                ->values()
+                ->all();
+        }
+
+        $discrepancyRows = [];
+        foreach ($missing as $code) {
+            $discrepancyRows[] = [
+                'code' => $code,
+                'type' => 'Missing',
+                'detail' => 'Expected on active master list but not scanned',
+            ];
+        }
+        foreach ($unexpected as $code) {
+            $discrepancyRows[] = [
+                'code' => $code,
+                'type' => 'Unexpected',
+                'detail' => 'Valid Order # or TN not present on active master list',
+            ];
+        }
+        foreach ($filteredInvalid as $code) {
+            $discrepancyRows[] = [
+                'code' => $code,
+                'type' => 'Filtered Typo / Invalid',
+                'detail' => 'Omitted because code does not match 9-digit Order # (3.......5) or valid TN format',
+            ];
+        }
+
+        return [
+            'missing' => $missing,
+            'unexpected' => $unexpected,
+            'filtered_invalid' => $filteredInvalid,
+            'valid_scanned_count' => count($validScannedSet),
+            'discrepancy_rows' => $discrepancyRows,
+        ];
+    }
+
+    /**
+     * Persist a discrepancy report dispatch or CSV export audit entry.
+     *
+     * @param  array<int, string>  $missingItems
+     * @param  array<int, string>  $unexpectedItems
+     * @param  array<int, string>  $filteredInvalidScans
+     */
+    protected function recordDiscrepancyReportLog(
+        Station $station,
+        string $action,
+        ?string $recipient,
+        ?string $initiatedBy,
+        int $validScannedCount,
+        array $missingItems,
+        array $unexpectedItems,
+        array $filteredInvalidScans
+    ): DiscrepancyReportLog {
+        return DiscrepancyReportLog::query()->create([
+            'station_id' => $station->id,
+            'action' => $action,
+            'recipient' => $recipient,
+            'initiated_by' => $initiatedBy,
+            'valid_scanned_count' => $validScannedCount,
+            'missing_count' => count($missingItems),
+            'unexpected_count' => count($unexpectedItems),
+            'filtered_invalid_count' => count($filteredInvalidScans),
+            'missing_items' => array_values($missingItems),
+            'unexpected_items' => array_values($unexpectedItems),
+            'filtered_invalid_scans' => array_values($filteredInvalidScans),
+            'recorded_at' => $this->eatNow(),
+        ]);
+    }
+
+    /**
+     * Format recent report and export history rows for a station,
+     * optionally filtered by action/channel.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function recentDiscrepancyHistory(int $stationId, int $limit = 15, ?string $actionFilter = null): array
+    {
+        $normalizedAction = strtolower(trim((string) $actionFilter));
+        $allowedActions = ['email', 'phone', 'log', 'csv_export'];
+
+        $query = DiscrepancyReportLog::query()
+            ->where('station_id', $stationId);
+
+        if (in_array($normalizedAction, $allowedActions, true)) {
+            $query->where('action', $normalizedAction);
+        }
+
+        return $query
+            ->latest('recorded_at')
+            ->latest('id')
+            ->limit($limit)
+            ->get()
+            ->map(function (DiscrepancyReportLog $entry): array {
+                $recordedAt = $entry->recorded_at?->timezone('Africa/Nairobi');
+
+                return [
+                    'id' => $entry->id,
+                    'action' => $entry->action,
+                    'recipient' => $entry->recipient ?? '—',
+                    'initiated_by' => $entry->initiated_by ?? 'System',
+                    'missing_count' => $entry->missing_count,
+                    'unexpected_count' => $entry->unexpected_count,
+                    'filtered_invalid_count' => $entry->filtered_invalid_count,
+                    'recorded_at' => $recordedAt?->toIso8601String(),
+                    'recorded_at_label' => $recordedAt ? $recordedAt->format('Y-m-d H:i').' EAT' : '—',
+                ];
+            })
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Preview discrepancy reconciliation for a station before dispatching the report.
+     */
+    public function previewDiscrepancyReport(Request $request, $stationId): JsonResponse
+    {
+        $scopedStationId = $this->stationScopeId($request);
+        $targetStationId = (int) $stationId;
+
+        abort_if($scopedStationId !== null && $targetStationId !== $scopedStationId, 403, 'You are not authorized to preview discrepancy reports for this station.');
+
+        $station = Station::query()->findOrFail($targetStationId);
+        $payload = $this->buildStationDiscrepancyPayload($station);
+        $stationLabel = $station->unique_identifier ?: ($station->name ?: "Station #{$station->id}");
+        $defaultRecipient = trim((string) config('services.discrepancy_report.recipient', $station->email ?? ($station->manager_email ?? '')));
+        $actionFilter = (string) $request->query('history_action', '');
+
+        return response()->json([
+            'success' => true,
+            'station_id' => $station->id,
+            'station_identifier' => $stationLabel,
+            'recipient' => $defaultRecipient,
+            'missing_items' => $payload['missing'],
+            'unexpected_items' => $payload['unexpected'],
+            'filtered_invalid_scans' => $payload['filtered_invalid'],
+            'omitted_count' => count($payload['filtered_invalid']),
+            'discrepancies' => $payload['discrepancy_rows'],
+            'total_scanned' => $payload['valid_scanned_count'],
+            'history' => $this->recentDiscrepancyHistory($station->id, 15, $actionFilter),
+        ]);
+    }
+
+    /**
+     * Stream a CSV export of reconciled station discrepancies and filtered invalid scans.
+     */
+    public function exportDiscrepancyReportCsv(Request $request, $stationId): StreamedResponse
+    {
+        $account = $request->user();
+        $scopedStationId = $this->stationScopeId($request);
+        $targetStationId = (int) $stationId;
+
+        abort_if(
+            $scopedStationId !== null && $targetStationId !== $scopedStationId,
+            403,
+            'You are not authorized to export discrepancy reports for this station.'
+        );
+
+        $station = Station::query()->findOrFail($targetStationId);
+
+        $validated = $request->validate([
+            'missing_items' => ['nullable', 'array'],
+            'missing_items.*' => ['nullable'],
+            'unexpected_items' => ['nullable', 'array'],
+            'unexpected_items.*' => ['nullable'],
+            'filtered_invalid_scans' => ['nullable', 'array'],
+            'filtered_invalid_scans.*' => ['nullable'],
+        ]);
+
+        $reconciled = $this->buildStationDiscrepancyPayload(
+            station: $station,
+            rawMissingOverride: $this->normalizeScanCodeList($validated['missing_items'] ?? []),
+            hasMissingOverride: $request->has('missing_items'),
+            rawUnexpectedOverride: $this->normalizeScanCodeList($validated['unexpected_items'] ?? []),
+            hasUnexpectedOverride: $request->has('unexpected_items'),
+            rawFilteredOverride: $this->normalizeScanCodeList($validated['filtered_invalid_scans'] ?? [])
+        );
+
+        $stationLabel = $station->unique_identifier ?: ($station->name ?: "Station #{$station->id}");
+        $generatedAt = $this->eatNow()->toDateTimeString().' EAT';
+        $initiatedBy = $account?->email ?? $account?->name ?? 'Admin';
+        $safeSlug = preg_replace('/[^A-Za-z0-9_-]+/', '_', $stationLabel) ?: "station_{$station->id}";
+        $filename = 'discrepancy_report_'.$safeSlug.'_'.$this->eatNow()->format('Ymd_His').'.csv';
+
+        $this->recordDiscrepancyReportLog(
+            station: $station,
+            action: 'csv_export',
+            recipient: 'CSV Download',
+            initiatedBy: $initiatedBy,
+            validScannedCount: (int) $reconciled['valid_scanned_count'],
+            missingItems: (array) $reconciled['missing'],
+            unexpectedItems: (array) $reconciled['unexpected'],
+            filteredInvalidScans: (array) $reconciled['filtered_invalid']
+        );
+
+        $sanitizeCsvCell = static function (string $value): string {
+            $trimmed = trim($value);
+            if ($trimmed !== '' && preg_match('/^[=+\-@\t\r]/', $trimmed) === 1) {
+                return "'".$trimmed;
+            }
+
+            return $trimmed;
+        };
+
+        return response()->streamDownload(function () use (
+            $stationLabel,
+            $generatedAt,
+            $reconciled,
+            $sanitizeCsvCell
+        ): void {
+            $handle = fopen('php://output', 'w');
+            if ($handle === false) {
+                return;
+            }
+
+            fwrite($handle, "\xEF\xBB\xBF");
+
+            fputcsv($handle, ['Station', 'Generated At', 'Valid Scanned Count', 'Missing Count', 'Unexpected Valid Count', 'Omitted Invalid Count']);
+            fputcsv($handle, [
+                $sanitizeCsvCell($stationLabel),
+                $sanitizeCsvCell($generatedAt),
+                (string) $reconciled['valid_scanned_count'],
+                (string) count($reconciled['missing']),
+                (string) count($reconciled['unexpected']),
+                (string) count($reconciled['filtered_invalid']),
+            ]);
+            fputcsv($handle, []);
+
+            fputcsv($handle, ['Code', 'Type', 'Detail', 'Station', 'Generated At']);
+            foreach ($reconciled['discrepancy_rows'] as $row) {
+                fputcsv($handle, [
+                    $sanitizeCsvCell((string) ($row['code'] ?? '')),
+                    $sanitizeCsvCell((string) ($row['type'] ?? '')),
+                    $sanitizeCsvCell((string) ($row['detail'] ?? '')),
+                    $sanitizeCsvCell($stationLabel),
+                    $sanitizeCsvCell($generatedAt),
+                ]);
+            }
+
+            fclose($handle);
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate',
+        ]);
+    }
+
+    /**
+     * Compile and dispatch a station discrepancy report for a selected station.
+     * Includes Missing Items and valid Unexpected Items (matching 9-digit 3.......5 order # or valid TN),
+     * along with totals for Missing Items, Unexpected Valid Items, and Omitted Invalid / Untraceable Scans.
+     */
+    public function sendDiscrepancyReport(Request $request, $stationId): JsonResponse
+    {
+        $account = $request->user();
+        $scopedStationId = $this->stationScopeId($request);
+        $targetStationId = (int) $stationId;
+
+        abort_if($scopedStationId !== null && $targetStationId !== $scopedStationId, 403, 'You are not authorized to send discrepancy reports for this station.');
+
+        $station = Station::query()->findOrFail($targetStationId);
+
+        $validated = $request->validate([
+            'missing_items' => ['nullable', 'array'],
+            'missing_items.*' => ['nullable'],
+            'unexpected_items' => ['nullable', 'array'],
+            'unexpected_items.*' => ['nullable'],
+            'filtered_invalid_scans' => ['nullable', 'array'],
+            'filtered_invalid_scans.*' => ['nullable'],
+            'discrepancies' => ['nullable', 'array'],
+            'recipient' => ['nullable', 'string', 'max:255'],
+            'recipient_email' => ['nullable', 'email', 'max:255'],
+            'history_action' => ['nullable', 'string', 'max:32'],
+        ]);
+
+        $normalizedMissingOverride = $this->normalizeScanCodeList($validated['missing_items'] ?? []);
+        $normalizedUnexpectedOverride = $this->normalizeScanCodeList($validated['unexpected_items'] ?? []);
+        $normalizedFilteredOverride = $this->normalizeScanCodeList($validated['filtered_invalid_scans'] ?? []);
+
+        $reconciled = $this->buildStationDiscrepancyPayload(
+            station: $station,
+            rawMissingOverride: $normalizedMissingOverride,
+            hasMissingOverride: $request->has('missing_items'),
+            rawUnexpectedOverride: $normalizedUnexpectedOverride,
+            hasUnexpectedOverride: $request->has('unexpected_items'),
+            rawFilteredOverride: $normalizedFilteredOverride
+        );
+
+        $missing = $reconciled['missing'];
+        $unexpected = $reconciled['unexpected'];
+        $filteredInvalid = $reconciled['filtered_invalid'];
+        $missingCount = count($missing);
+        $unexpectedCount = count($unexpected);
+        $omittedCount = count($filteredInvalid);
+        $validScannedCount = $reconciled['valid_scanned_count'];
+
+        // Include BOTH Missing and valid Unexpected rows in the outbound email; omit raw invalid scans
+        $emailDiscrepancies = array_values(array_filter(
+            $reconciled['discrepancy_rows'],
+            static fn (array $row): bool => in_array($row['type'] ?? '', ['Missing', 'Unexpected'], true)
+        ));
+
+        $sentAt = $this->eatNow();
+        $stationLabel = $station->unique_identifier ?: ($station->name ?: "Station #{$station->id}");
+        $reportedBy = $account?->email ?? $account?->name ?? 'Admin';
+        $subject = "Discrepancy Report — {$stationLabel} ("
+            ."{$missingCount} missing, "
+            ."{$unexpectedCount} unexpected valid, "
+            ."{$omittedCount} omitted invalid)";
+
+        $reportBody = "DISCREPANCY REPORT: {$stationLabel}\n"
+            ."Generated at: {$sentAt->toDateTimeString()} EAT\n"
+            ."Initiated by: {$reportedBy}\n"
+            ."Valid Scanned Count: {$validScannedCount}\n"
+            ."Missing Items Total: {$missingCount}\n"
+            ."Unexpected Valid Items Total: {$unexpectedCount}\n"
+            ."Omitted Invalid / Untraceable Scans Total: {$omittedCount}\n\n"
+            ."MISSING ITEMS ({$missingCount}):\n"
+            .($missingCount > 0 ? '- '.implode("\n- ", $missing) : 'None')."\n\n"
+            ."UNEXPECTED VALID ITEMS ({$unexpectedCount}):\n"
+            .($unexpectedCount > 0 ? '- '.implode("\n- ", $unexpected) : 'None')."\n\n"
+            ."TOTALS SUMMARY:\n"
+            ."- Missing Items Total: {$missingCount}\n"
+            ."- Unexpected Valid Items Total: {$unexpectedCount}\n"
+            ."- Omitted Invalid / Untraceable Scans Total: {$omittedCount}";
+
+        $rawRecipient = trim((string) (
+            $validated['recipient_email']
+            ?? $validated['recipient']
+            ?? config('services.discrepancy_report.recipient', $station->email ?? ($station->manager_email ?? ''))
+        ));
+        $deliveryChannel = 'log';
+        $recipientAddress = $rawRecipient !== '' ? $rawRecipient : 'system-log';
+
+        if ($rawRecipient !== '' && filter_var($rawRecipient, FILTER_VALIDATE_EMAIL)) {
+            $emailAddress = strtolower($rawRecipient);
+            if ($this->hasDeliverableEmailDomain($emailAddress)) {
+                try {
+                    if (class_exists(StationDiscrepancyReportMail::class)) {
+                        Mail::to($emailAddress)->send(new StationDiscrepancyReportMail(
+                            station: $station,
+                            discrepancies: $emailDiscrepancies,
+                            missingItems: $missing,
+                            unexpectedItems: $unexpected,
+                            filteredInvalidScans: $filteredInvalid,
+                            generatedAt: $sentAt->toDateTimeString().' EAT',
+                            customSubject: $subject
+                        ));
+                    } else {
+                        Mail::raw($reportBody, static function ($mail) use ($emailAddress, $subject): void {
+                            $mail->to($emailAddress)->subject($subject);
+                        });
+                    }
+                    $deliveryChannel = 'email';
+                    $recipientAddress = $emailAddress;
+                } catch (\Throwable $exception) {
+                    Log::error('Station discrepancy report email delivery failed; falling back to log.', [
+                        'station_id' => $station->id,
+                        'recipient' => $emailAddress,
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
+            }
+        } elseif ($rawRecipient !== '') {
+            $phone = preg_replace('/[\s().-]+/', '', $rawRecipient);
+            if (is_string($phone) && preg_match('/^0([17]\d{8})$/D', $phone, $matches) === 1) {
+                $phone = '+254'.$matches[1];
+            }
+            if (is_string($phone) && preg_match('/^\+?[1-9]\d{6,14}$/D', $phone) === 1) {
+                $smsDelivery = $this->sendReturnPackageSms($phone, $reportBody);
+                SmsNotification::query()->create([
+                    'station_id' => $station->id,
+                    'recipient_phone' => $phone,
+                    'message_content' => $reportBody,
+                    'status' => $smsDelivery['status'],
+                ]);
+                $deliveryChannel = 'phone';
+                $recipientAddress = $phone;
+            }
+        }
+
+        $this->recordDiscrepancyReportLog(
+            station: $station,
+            action: $deliveryChannel,
+            recipient: $recipientAddress,
+            initiatedBy: $reportedBy,
+            validScannedCount: $validScannedCount,
+            missingItems: $missing,
+            unexpectedItems: $unexpected,
+            filteredInvalidScans: $filteredInvalid
+        );
+
+        Log::info('Station discrepancy report compiled and dispatched.', [
+            'station_id' => $station->id,
+            'station_identifier' => $stationLabel,
+            'delivery_channel' => $deliveryChannel,
+            'recipient' => $recipientAddress,
+            'missing_count' => $missingCount,
+            'unexpected_count' => $unexpectedCount,
+            'omitted_invalid_count' => $omittedCount,
+            'missing_items' => $missing,
+            'unexpected_items' => $unexpected,
+        ]);
+
+        $actionFilter = (string) ($validated['history_action'] ?? $request->query('history_action', ''));
+
+        return response()->json([
+            'success' => true,
+            'station_id' => $station->id,
+            'station_identifier' => $stationLabel,
+            'channel' => $deliveryChannel,
+            'recipient' => $recipientAddress,
+            'sent_at' => $sentAt->toIso8601String(),
+            'missing_items' => $missing,
+            'unexpected_items' => $unexpected,
+            'filtered_invalid_scans' => $filteredInvalid,
+            'missing_count' => $missingCount,
+            'unexpected_count' => $unexpectedCount,
+            'omitted_count' => $omittedCount,
+            'discrepancies' => $emailDiscrepancies,
+            'total_scanned' => $validScannedCount,
+            'history' => $this->recentDiscrepancyHistory($station->id, 15, $actionFilter),
+            'message' => sprintf(
+                'Discrepancy report sent for %s (%d missing, %d unexpected valid, %d omitted invalid item(s)).',
+                $stationLabel,
+                $missingCount,
+                $unexpectedCount,
+                $omittedCount
+            ),
+        ]);
+    }
+
+    public function deliverLoginOtpEmail(string $recipientEmail, string $recipientName, string $otpCode): void
+    {
+        $normalizedEmail = strtolower(trim($recipientEmail));
+        if (! filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL) || ! $this->hasDeliverableEmailDomain($normalizedEmail)) {
+            throw new \InvalidArgumentException('Enter a valid deliverable email address.');
+        }
+
+        Mail::to($normalizedEmail)->send(new LoginOtpMail(
+            recipientName: trim($recipientName) !== '' ? trim($recipientName) : $normalizedEmail,
+            otpCode: $otpCode,
+            expiresInMinutes: self::OTP_TTL_MINUTES
+        ));
     }
 
     /**
@@ -150,13 +777,13 @@ class AdminController extends Controller
     public function pollReturnPackages(Request $request): JsonResponse
     {
         $stationId = $this->stationScopeId($request);
+        $now = $this->eatNow();
 
         $rawPackages = ReturnedPackage::with(['pickup', 'station'])
             ->when($stationId !== null, fn ($q) => $q->where('station_id', $stationId))
             ->latest()
             ->get();
 
-        // Group unverified pickups that share the same OTP batch (recipient + otp_code + otp_expires_at)
         $batchGroups = [];
         foreach ($rawPackages as $pkg) {
             $p = $pkg->pickup;
@@ -178,13 +805,17 @@ class AdminController extends Controller
             ];
         }
 
-        $items = $rawPackages->map(function (ReturnedPackage $ret) use ($batchGroups): array {
+        $items = $rawPackages->map(function (ReturnedPackage $ret) use ($batchGroups, $now): array {
             $stationName = $ret->station?->name ?? ($ret->station_id ? "Station #{$ret->station_id}" : 'Unassigned');
             $linehaulId = trim((string) ($ret->linehaul_id ?? ''));
             $p = $ret->pickup;
             $hasPendingOtp = $p !== null
                 && ! $p->otp_verified
                 && ($p->otp_sent_at !== null || ! empty($p->otp_hash) || ! empty($p->otp_code));
+            $isOtpExpired = $p !== null
+                && ! $p->otp_verified
+                && $p->otp_expires_at !== null
+                && $now->greaterThan($p->otp_expires_at);
 
             $batchKey = '';
             $batchMembers = [];
@@ -209,6 +840,7 @@ class AdminController extends Controller
                 'reason' => $ret->reason ?? '—',
                 'status' => $ret->status,
                 'otp_already_sent' => $hasPendingOtp,
+                'otp_expired' => $isOtpExpired,
                 'otp_batch_key' => $batchKey,
                 'otp_batch_size' => count($batchMembers),
                 'otp_batch_package_ids' => array_column($batchMembers, 'package_id'),
@@ -225,7 +857,9 @@ class AdminController extends Controller
                     'agent_phone' => $p->agent_phone,
                     'agent_id_details' => $p->agent_id_details,
                     'otp_verified' => (bool) $p->otp_verified,
+                    'otp_expired' => $isOtpExpired,
                     'otp_sent_at' => $p->otp_sent_at?->toIso8601String(),
+                    'otp_expires_at' => $p->otp_expires_at?->toIso8601String(),
                 ] : null,
             ];
         });
@@ -233,7 +867,7 @@ class AdminController extends Controller
         return response()->json([
             'returns' => $items,
             'total_count' => $items->count(),
-            'polled_at' => $this->eatNow()->toIso8601String(),
+            'polled_at' => $now->toIso8601String(),
         ]);
     }
 
@@ -371,9 +1005,19 @@ class AdminController extends Controller
         $email = filter_var($trimmed, FILTER_VALIDATE_EMAIL);
 
         if ($email) {
+            $normalizedEmail = strtolower($email);
+            if (! $this->hasDeliverableEmailDomain($normalizedEmail)) {
+                abort(response()->json([
+                    'message' => 'Enter a valid email address with a reachable mail domain.',
+                    'errors' => [
+                        'agent_phone' => ['Enter a valid email address with a reachable mail domain.'],
+                    ],
+                ], 422));
+            }
+
             return [
                 'channel' => 'email',
-                'recipient' => strtolower($email),
+                'recipient' => $normalizedEmail,
             ];
         }
 
@@ -397,16 +1041,24 @@ class AdminController extends Controller
         ];
     }
 
-    private function deliverPickupOtpToContact(string $channel, string $recipient, string $otpCode, string $context): bool
-    {
+    private function deliverPickupOtpToContact(
+        string $channel,
+        string $recipient,
+        string $otpCode,
+        string $context,
+        string $agentName = 'Pickup Agent',
+        string $stationName = 'Assigned Station'
+    ): bool {
         $message = "Your Jumia Return Pickup OTP code is: {$otpCode}. Valid for ".self::OTP_TTL_MINUTES.' minutes. Provide this to station staff upon package handover.';
 
         if ($channel === 'email') {
             try {
-                Mail::raw($message, function ($mail) use ($recipient): void {
-                    $mail->to($recipient)
-                        ->subject('Jumia Return Pickup OTP Code');
-                });
+                Mail::to($recipient)->send(new ReturnPickupOtpMail(
+                    agentName: $agentName,
+                    stationName: $stationName,
+                    otpCode: $otpCode,
+                    expiresInMinutes: self::OTP_TTL_MINUTES
+                ));
 
                 return false;
             } catch (\Throwable $exception) {
@@ -433,8 +1085,13 @@ class AdminController extends Controller
         return (bool) $delivery['simulated'];
     }
 
-    private function dispatchPickupOtp(ReturnPickup $pickup, ?int $stationId, string $context, ?string $presetOtpCode = null): bool
-    {
+    private function dispatchPickupOtp(
+        ReturnPickup $pickup,
+        ?int $stationId,
+        string $context,
+        ?string $presetOtpCode = null,
+        ?string $stationName = null
+    ): bool {
         $otpCode = $presetOtpCode ?? (string) random_int(100000, 999999);
         $now = $this->eatNow();
         $contact = $this->normalizeOtpContact((string) $pickup->agent_phone);
@@ -449,13 +1106,20 @@ class AdminController extends Controller
             'otp_verified' => false,
             'otp_verified_at' => null,
             'verified_by' => null,
+            'verified_by_station_id' => null,
         ])->save();
+
+        $resolvedStationName = $stationName
+            ?? $pickup->returnedPackage?->station?->name
+            ?? ($stationId !== null ? "Station #{$stationId}" : 'Assigned Station');
 
         $otpSimulated = $this->deliverPickupOtpToContact(
             $contact['channel'],
             $contact['recipient'],
             $otpCode,
-            $context
+            $context,
+            (string) ($pickup->agent_name ?: 'Pickup Agent'),
+            $resolvedStationName
         );
 
         if ($stationId !== null) {
@@ -492,6 +1156,9 @@ class AdminController extends Controller
 
             abort_if($stationId !== null && (int) $returnedPackage->station_id !== $stationId, 403);
 
+            $stationName = $returnedPackage->station?->name
+                ?? ($returnedPackage->station_id ? "Station #{$returnedPackage->station_id}" : 'Unassigned');
+
             $existing = ReturnPickup::query()
                 ->where('returned_package_id', $returnedPackage->id)
                 ->lockForUpdate()
@@ -506,9 +1173,6 @@ class AdminController extends Controller
                 && ($existing->otp_sent_at !== null || ! empty($existing->otp_hash) || ! empty($existing->otp_code));
 
             if ($alreadySent) {
-                $stationName = $returnedPackage->station?->name
-                    ?? ($returnedPackage->station_id ? "Station #{$returnedPackage->station_id}" : 'Unassigned');
-
                 return [
                     'already_sent' => true,
                     'pickup' => $existing,
@@ -519,14 +1183,21 @@ class AdminController extends Controller
 
             $now = $this->eatNow();
             $initialOtpCode = (string) random_int(100000, 999999);
+            $actor = $this->resolveActorColumns($request->user());
 
             if (! $existing) {
                 $existing = new ReturnPickup([
                     'returned_package_id' => $returnedPackage->id,
-                    'assigned_by' => $request->user()?->id,
+                    'assigned_by' => $actor['user_id'],
+                    'assigned_by_station_id' => $actor['station_id'],
                 ]);
-            } elseif (! $existing->assigned_by && $request->user()?->id) {
-                $existing->assigned_by = $request->user()->id;
+            } else {
+                if (! $existing->assigned_by && $actor['user_id']) {
+                    $existing->assigned_by = $actor['user_id'];
+                }
+                if (! $existing->assigned_by_station_id && $actor['station_id']) {
+                    $existing->assigned_by_station_id = $actor['station_id'];
+                }
             }
 
             $existing->forceFill([
@@ -544,7 +1215,8 @@ class AdminController extends Controller
                 $existing,
                 $returnedPackage->station_id,
                 'return pickup',
-                $initialOtpCode
+                $initialOtpCode,
+                $stationName
             );
 
             return [
@@ -559,10 +1231,15 @@ class AdminController extends Controller
             $existingPickup = $outcome['pickup'];
             /** @var ReturnedPackage $pkg */
             $pkg = $outcome['returned_package'];
+            $isExpired = $existingPickup->otp_expires_at !== null
+                && $this->eatNow()->greaterThan($existingPickup->otp_expires_at);
 
             return response()->json([
                 'otp_already_sent' => true,
-                'message' => 'OTP already sent for this package. Enter the handover OTP to continue.',
+                'otp_expired' => $isExpired,
+                'message' => $isExpired
+                    ? 'The previous OTP for this package has expired. Resend a new OTP to continue.'
+                    : 'OTP already sent for this package. Enter the handover OTP to continue.',
                 'pickup_id' => $existingPickup->id,
                 'returned_package_id' => $pkg->id,
                 'station_id' => $pkg->station_id,
@@ -572,6 +1249,7 @@ class AdminController extends Controller
                     'agent_phone' => $existingPickup->agent_phone,
                     'agent_id_details' => $existingPickup->agent_id_details,
                     'otp_verified' => false,
+                    'otp_expired' => $isExpired,
                 ],
             ], 409);
         }
@@ -596,6 +1274,7 @@ class AdminController extends Controller
                 'agent_phone' => $pickup->agent_phone,
                 'agent_id_details' => $pickup->agent_id_details,
                 'otp_verified' => (bool) $pickup->otp_verified,
+                'otp_expired' => false,
             ],
         ]);
     }
@@ -635,7 +1314,6 @@ class AdminController extends Controller
                     abort(403, 'Only administrator accounts may perform mass assignments across different stations.');
                 }
 
-                // Cross-station OTP batches are only permitted when every selected package shares the exact same linehaul_id
                 $distinctLinehauls = $packages->map(fn (ReturnedPackage $pkg): string => strtoupper(trim((string) ($pkg->linehaul_id ?? ''))))
                     ->unique()
                     ->values();
@@ -691,16 +1369,21 @@ class AdminController extends Controller
             $sharedOtpCode = (string) random_int(100000, 999999);
             $sharedOtpHash = Hash::make($sharedOtpCode);
             $expiresAt = $now->copy()->addMinutes(self::OTP_TTL_MINUTES);
+            $actor = $this->resolveActorColumns($account);
 
             $savedPickups = [];
             foreach ($packages as $package) {
                 $pickup = $existingPickups->get($package->id) ?? new ReturnPickup([
                     'returned_package_id' => $package->id,
-                    'assigned_by' => $account?->id,
+                    'assigned_by' => $actor['user_id'],
+                    'assigned_by_station_id' => $actor['station_id'],
                 ]);
 
-                if (! $pickup->assigned_by && $account?->id) {
-                    $pickup->assigned_by = $account->id;
+                if (! $pickup->assigned_by && $actor['user_id']) {
+                    $pickup->assigned_by = $actor['user_id'];
+                }
+                if (! $pickup->assigned_by_station_id && $actor['station_id']) {
+                    $pickup->assigned_by_station_id = $actor['station_id'];
                 }
 
                 $pickup->forceFill([
@@ -715,16 +1398,25 @@ class AdminController extends Controller
                     'otp_verified' => false,
                     'otp_verified_at' => null,
                     'verified_by' => null,
+                    'verified_by_station_id' => null,
                 ])->save();
 
                 $savedPickups[] = $pickup->fresh();
             }
 
+            $stationSummary = $packages
+                ->map(fn (ReturnedPackage $pkg): string => $pkg->station?->name
+                    ?? ($pkg->station_id ? "Station #{$pkg->station_id}" : 'Unassigned'))
+                ->unique()
+                ->implode(', ');
+
             $simulated = $this->deliverPickupOtpToContact(
                 $contact['channel'],
                 $contact['recipient'],
                 $sharedOtpCode,
-                'bulk return pickup'
+                'bulk return pickup',
+                trim($validated['agent_name']),
+                $stationSummary !== '' ? $stationSummary : 'Assigned Station'
             );
 
             foreach ($distinctStationIds as $pkgStationId) {
@@ -750,10 +1442,15 @@ class AdminController extends Controller
             $existingPickup = $outcome['pickup'];
             /** @var ReturnedPackage|null $anchorPkg */
             $anchorPkg = $outcome['package'];
+            $isExpired = $existingPickup->otp_expires_at !== null
+                && $this->eatNow()->greaterThan($existingPickup->otp_expires_at);
 
             return response()->json([
                 'otp_already_sent' => true,
-                'message' => 'OTP already sent for one or more selected packages. Enter the handover OTP to continue.',
+                'otp_expired' => $isExpired,
+                'message' => $isExpired
+                    ? 'The previous OTP for one or more selected packages has expired. Resend a new OTP to continue.'
+                    : 'OTP already sent for one or more selected packages. Enter the handover OTP to continue.',
                 'pickup_id' => $existingPickup->id,
                 'returned_package_id' => $anchorPkg?->id,
                 'station_id' => $anchorPkg?->station_id,
@@ -763,6 +1460,7 @@ class AdminController extends Controller
                     'agent_phone' => $existingPickup->agent_phone,
                     'agent_id_details' => $existingPickup->agent_id_details,
                     'otp_verified' => false,
+                    'otp_expired' => $isExpired,
                 ],
             ], 409);
         }
@@ -789,6 +1487,7 @@ class AdminController extends Controller
                     'agent_phone' => $p->agent_phone,
                     'agent_id_details' => $p->agent_id_details,
                     'otp_verified' => (bool) $p->otp_verified,
+                    'otp_expired' => false,
                 ],
             ])->all(),
             'pickup' => [
@@ -796,6 +1495,7 @@ class AdminController extends Controller
                 'agent_phone' => $primaryPickup->agent_phone,
                 'agent_id_details' => $primaryPickup->agent_id_details,
                 'otp_verified' => false,
+                'otp_expired' => false,
             ],
         ]);
     }
@@ -813,7 +1513,7 @@ class AdminController extends Controller
 
         return DB::transaction(function () use ($id, $stationId, $validated, $contact): JsonResponse {
             $pickup = ReturnPickup::query()
-                ->with('returnedPackage')
+                ->with('returnedPackage.station')
                 ->lockForUpdate()
                 ->findOrFail($id);
 
@@ -836,13 +1536,23 @@ class AdminController extends Controller
 
             $otpSimulated = false;
             if ($contactChanged) {
+                $stationName = $pickup->returnedPackage?->station?->name
+                    ?? ($pickup->returnedPackage?->station_id !== null
+                        ? "Station #{$pickup->returnedPackage->station_id}"
+                        : 'Assigned Station');
+
                 $otpSimulated = $this->dispatchPickupOtp(
                     $pickup,
                     $pickup->returnedPackage?->station_id,
-                    'return pickup update'
+                    'return pickup update',
+                    null,
+                    $stationName
                 );
                 $pickup->refresh();
             }
+
+            $isExpired = $pickup->otp_expires_at !== null
+                && $this->eatNow()->greaterThan($pickup->otp_expires_at);
 
             $message = 'Pickup details updated.';
             if ($contactChanged) {
@@ -864,7 +1574,167 @@ class AdminController extends Controller
                     'agent_phone' => $pickup->agent_phone,
                     'agent_id_details' => $pickup->agent_id_details,
                     'otp_verified' => (bool) $pickup->otp_verified,
+                    'otp_expired' => $isExpired,
                 ],
+            ]);
+        });
+    }
+
+    public function resendReturnOtp(Request $request, $pickupId): JsonResponse
+    {
+        $request->validate([
+            'pickup_ids' => 'nullable|array',
+            'pickup_ids.*' => 'integer',
+            'package_ids' => 'nullable|array',
+            'package_ids.*' => 'integer',
+        ]);
+
+        $stationId = $this->stationScopeId($request);
+        $id = (int) $pickupId;
+
+        return DB::transaction(function () use ($id, $stationId, $request): JsonResponse {
+            $pickup = ReturnPickup::query()
+                ->with('returnedPackage.station')
+                ->lockForUpdate()
+                ->findOrFail($id);
+
+            $anchorPackage = $pickup->returnedPackage;
+            $anchorStationId = $anchorPackage?->station_id !== null ? (int) $anchorPackage->station_id : null;
+
+            abort_if($stationId !== null && $anchorStationId !== $stationId, 403);
+
+            if ($pickup->otp_verified) {
+                return response()->json([
+                    'message' => 'This pickup OTP has already been verified.',
+                ], 409);
+            }
+
+            $normalizedRecipient = strtolower(trim((string) $pickup->agent_phone));
+            $requestedPickupIds = array_values(array_unique(array_filter(
+                array_map('intval', (array) $request->input('pickup_ids', [])),
+                fn (int $v): bool => $v > 0
+            )));
+            $requestedPackageIds = array_values(array_unique(array_filter(
+                array_map('intval', (array) $request->input('package_ids', [])),
+                fn (int $v): bool => $v > 0
+            )));
+
+            $batchPickups = ReturnPickup::query()
+                ->with('returnedPackage.station')
+                ->where('otp_verified', false)
+                ->whereRaw('LOWER(TRIM(agent_phone)) = ?', [$normalizedRecipient])
+                ->when($stationId !== null, function ($q) use ($stationId): void {
+                    $q->whereHas('returnedPackage', fn ($pkgQuery) => $pkgQuery->where('station_id', $stationId));
+                })
+                ->where(function ($query) use ($pickup, $anchorStationId, $requestedPickupIds, $requestedPackageIds): void {
+                    $query->whereKey($pickup->id);
+
+                    if (! empty($pickup->otp_code)) {
+                        $query->orWhere(function ($sub) use ($pickup): void {
+                            $sub->where('otp_code', $pickup->otp_code)
+                                ->where('otp_expires_at', $pickup->otp_expires_at);
+                        });
+                    }
+
+                    if (! empty($requestedPickupIds) || ! empty($requestedPackageIds)) {
+                        $query->orWhere(function ($matchSub) use ($anchorStationId, $requestedPickupIds, $requestedPackageIds): void {
+                            $matchSub->whereHas('returnedPackage', function ($pkgQuery) use ($anchorStationId): void {
+                                if ($anchorStationId !== null) {
+                                    $pkgQuery->where('station_id', $anchorStationId);
+                                } else {
+                                    $pkgQuery->whereNull('station_id');
+                                }
+                            })->where(function ($inner) use ($requestedPickupIds, $requestedPackageIds): void {
+                                if (! empty($requestedPickupIds)) {
+                                    $inner->orWhereIn('id', $requestedPickupIds);
+                                }
+                                if (! empty($requestedPackageIds)) {
+                                    $inner->orWhereIn('returned_package_id', $requestedPackageIds);
+                                }
+                            });
+                        });
+                    }
+                })
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($batchPickups->isEmpty()) {
+                $batchPickups = collect([$pickup]);
+            }
+
+            $stationNames = $batchPickups
+                ->map(fn (ReturnPickup $p): string => $p->returnedPackage?->station?->name
+                    ?? ($p->returnedPackage?->station_id ? "Station #{$p->returnedPackage->station_id}" : 'Assigned Station'))
+                ->unique()
+                ->values();
+            $stationName = $stationNames->count() > 1
+                ? $stationNames->implode(', ')
+                : ($stationNames->first() ?? 'Assigned Station');
+
+            $newOtpCode = (string) random_int(100000, 999999);
+            $newOtpHash = Hash::make($newOtpCode);
+            $now = $this->eatNow();
+            $expiresAt = $now->copy()->addMinutes(self::OTP_TTL_MINUTES);
+            $contact = $this->normalizeOtpContact((string) $pickup->agent_phone);
+
+            foreach ($batchPickups as $item) {
+                $item->forceFill([
+                    'agent_phone' => $contact['recipient'],
+                    'otp_code' => $newOtpCode,
+                    'otp_hash' => $newOtpHash,
+                    'otp_expires_at' => $expiresAt,
+                    'otp_sent_at' => $now,
+                    'otp_attempts' => 0,
+                    'otp_verified' => false,
+                    'otp_verified_at' => null,
+                    'verified_by' => null,
+                    'verified_by_station_id' => null,
+                ])->save();
+            }
+
+            $simulated = $this->deliverPickupOtpToContact(
+                $contact['channel'],
+                $contact['recipient'],
+                $newOtpCode,
+                'return pickup resend',
+                (string) ($pickup->agent_name ?: 'Pickup Agent'),
+                $stationName
+            );
+
+            $distinctStationIds = $batchPickups
+                ->map(fn (ReturnPickup $p) => $p->returnedPackage?->station_id)
+                ->filter()
+                ->unique()
+                ->values();
+
+            foreach ($distinctStationIds as $pkgStationId) {
+                $channelLabel = $contact['channel'] === 'email' ? 'Email' : 'SMS';
+                $count = $batchPickups->count();
+                SmsNotification::query()->create([
+                    'station_id' => $pkgStationId,
+                    'recipient_phone' => $contact['recipient'],
+                    'message_content' => "[{$channelLabel} Resend OTP] Your new Jumia Return Pickup OTP code for {$count} package(s) is: {$newOtpCode}. Valid for ".self::OTP_TTL_MINUTES.' minutes.',
+                    'status' => $simulated ? 'logged' : 'sent',
+                ]);
+            }
+
+            $destinationLabel = $contact['channel'] === 'email'
+                ? "email ({$contact['recipient']})"
+                : "phone ({$contact['recipient']})";
+
+            return response()->json([
+                'success' => true,
+                'otp_resent' => true,
+                'otp_expired' => false,
+                'message' => $simulated
+                    ? "New OTP generated for {$destinationLabel} and logged to storage/logs/laravel.log."
+                    : "New OTP sent to {$destinationLabel}. Valid for ".self::OTP_TTL_MINUTES.' minutes.',
+                'pickup_id' => $pickup->id,
+                'pickup_ids' => $batchPickups->pluck('id')->all(),
+                'package_ids' => $batchPickups->pluck('returned_package_id')->filter()->unique()->values()->all(),
+                'otp_sent_at' => $now->toIso8601String(),
+                'otp_expires_at' => $expiresAt->toIso8601String(),
             ]);
         });
     }
@@ -966,6 +1836,10 @@ class AdminController extends Controller
 
         $contact = trim($validated['contact']);
         $email = filter_var($contact, FILTER_VALIDATE_EMAIL);
+        if ($email && ! $this->hasDeliverableEmailDomain((string) $email)) {
+            return response()->json(['message' => 'Enter a valid manager email address with a reachable mail domain.'], 422);
+        }
+
         $phone = preg_replace('/[\s().-]+/', '', $contact);
         if (! $email && is_string($phone) && preg_match('/^0([17]\d{8})$/D', $phone, $matches) === 1) {
             $phone = '+254'.$matches[1];
@@ -980,7 +1854,7 @@ class AdminController extends Controller
             return response()->json(['message' => 'A package was selected more than once. Refresh the list and try again.'], 422);
         }
 
-        return DB::transaction(function () use ($stationId, $uniqueRequestedIds, $email, $contact, $phone): JsonResponse {
+        return DB::transaction(function () use ($stationId, $uniqueRequestedIds, $email, $phone): JsonResponse {
             $packages = ReturnedPackage::query()
                 ->with('station')
                 ->whereIn('id', $uniqueRequestedIds)
@@ -1157,11 +2031,19 @@ class AdminController extends Controller
             }
 
             if ($pickup->otp_expires_at && $this->eatNow()->greaterThan($pickup->otp_expires_at)) {
-                return response()->json(['message' => 'This handover OTP has expired. Update pickup details to issue a new OTP.'], 422);
+                return response()->json([
+                    'otp_expired' => true,
+                    'pickup_id' => $pickup->id,
+                    'message' => 'This handover OTP has expired. Click Resend OTP to issue a new code.',
+                ], 422);
             }
 
             if ((int) $pickup->otp_attempts >= self::MAX_OTP_ATTEMPTS) {
-                return response()->json(['message' => 'Maximum OTP verification attempts reached. Update pickup details to issue a replacement OTP.'], 429);
+                return response()->json([
+                    'otp_expired' => true,
+                    'pickup_id' => $pickup->id,
+                    'message' => 'Maximum OTP verification attempts reached. Click Resend OTP to issue a replacement OTP.',
+                ], 429);
             }
 
             $normalizedRecipient = strtolower(trim((string) $pickup->agent_phone));
@@ -1176,7 +2058,6 @@ class AdminController extends Controller
                 fn (int $v): bool => $v > 0
             )));
 
-            // Find all pickups belonging to this shared OTP batch (within same station OR same shared OTP across stations on the same linehaul)
             $batchPickups = ReturnPickup::query()
                 ->with('returnedPackage.station')
                 ->where('otp_verified', false)
@@ -1217,7 +2098,6 @@ class AdminController extends Controller
                 ->lockForUpdate()
                 ->get();
 
-            // Guard: if package_ids were explicitly submitted, block verification when any sibling package in the same OTP batch was unselected
             if (! empty($requestedPackageIds)) {
                 $allBatchPackageIds = $batchPickups->pluck('returned_package_id')
                     ->map(fn ($v): int => (int) $v)
@@ -1263,11 +2143,13 @@ class AdminController extends Controller
 
                 $verifiedPickupIds = $batchPickups->pluck('id')->all();
                 $verifiedPackageIds = $batchPickups->pluck('returned_package_id')->filter()->unique()->values()->all();
+                $actor = $this->resolveActorColumns($request->user());
 
                 ReturnPickup::query()->whereIn('id', $verifiedPickupIds)->update([
                     'otp_verified' => true,
                     'otp_verified_at' => $now,
-                    'verified_by' => $request->user()?->id,
+                    'verified_by' => $actor['user_id'],
+                    'verified_by_station_id' => $actor['station_id'],
                     'otp_hash' => null,
                     'updated_at' => $now,
                 ]);
@@ -1311,21 +2193,22 @@ class AdminController extends Controller
                 $reportEmailed = false;
 
                 if ($recipientEmail && $verifiedItems->isNotEmpty()) {
-                    $itemCount = $verifiedItems->count();
-                    $formattedLines = $verifiedItems->pluck('line')->implode("\n- ");
-                    $body = "Verified Return Pickup Scan Items\n"
-                        ."Station Picked From: {$stationName}\n"
-                        ."Agent: {$pickup->agent_name}\n"
-                        ."ID Details: {$pickup->agent_id_details}\n"
-                        ."Total Verified Packages: {$itemCount}\n"
-                        ."Verified At: {$now->toDateTimeString()}\n\n"
-                        ."Packages:\n- {$formattedLines}";
+                    $packageRows = $verifiedItems
+                        ->map(fn (array $item): array => [
+                            'tracking_number' => $item['tracking_number'],
+                            'station_name' => $item['station_name'],
+                        ])
+                        ->values()
+                        ->all();
 
                     try {
-                        Mail::raw($body, function ($mail) use ($recipientEmail, $itemCount, $stationName): void {
-                            $mail->to($recipientEmail)
-                                ->subject("Verified Return Pickup Scan Items - {$stationName} ({$itemCount})");
-                        });
+                        Mail::to($recipientEmail)->send(new VerifiedReturnPickupMail(
+                            stationSummary: $stationName,
+                            agentName: (string) $pickup->agent_name,
+                            agentIdDetails: (string) $pickup->agent_id_details,
+                            verifiedAt: $now->toDateTimeString(),
+                            packages: $packageRows
+                        ));
                         $reportEmailed = true;
                     } catch (\Throwable $exception) {
                         Log::error('Failed to email selected scan items after OTP verification.', [
@@ -1336,6 +2219,11 @@ class AdminController extends Controller
                             'error' => $exception->getMessage(),
                         ]);
                     }
+                } elseif (! $recipientEmail) {
+                    Log::info('Skipped verified return pickup email because contact is not an email address.', [
+                        'pickup_id' => $pickup->id,
+                        'contact' => $normalizedRecipient,
+                    ]);
                 }
 
                 if ($reportEmailed && $recipientEmail && ! empty($verifiedPackageIds)) {
