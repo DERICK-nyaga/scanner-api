@@ -33,39 +33,49 @@ Route::prefix('linehaul')->middleware(['web', 'workspace'])->group(function () {
     Route::get('/partners', [LinehaulDispatchController::class, 'getLinehaulPartners']);
 });
 
-// 3. ADMIN & STATION MANAGEMENT JSON API
-Route::prefix('admin')->middleware(['web', 'workspace', 'administrator'])->group(function () {
-    Route::get('/accounts', [AdminController::class, 'manageAccounts']);
-    Route::post('/accounts', [AdminController::class, 'storeAccount']);
-
+// 3. STATION-SCOPED & ADMIN STATION READ / DISCREPANCY ENDPOINTS
+// (AdminController enforces station ownership for operators and full access for admins)
+Route::prefix('admin')->middleware(['web', 'workspace'])->group(function () {
     Route::get('/stations', [AdminController::class, 'indexStations']);
-    Route::post('/stations', [AdminController::class, 'storeStation']);
-
-    // CRITICAL: Place static/action paths BEFORE wildcard parameter routes ({stationId})
-    Route::put('/stations/bulk-update', [AdminController::class, 'bulkUpdateStations']);
-    Route::put('/stations/settings', [AdminController::class, 'updateStationSettings']);
-
-    // Parameterized Station Routes
     Route::get('/stations/{stationId}/details', [AdminController::class, 'getStationDetails']);
-    Route::get('/stations/{stationId}/master-list/items', [AdminController::class, 'getMasterListItems']);
-    Route::delete('/stations/{stationId}/master-list/clear', [AdminController::class, 'clearMasterList']);
-    Route::post('/stations/{stationId}/save-batch', [AdminController::class, 'saveAndArchiveBatch']);
 
-    // ADDED: Route for saving administrative notes to the station manifest
-    Route::post('/stations/{stationId}/notes', [AdminController::class, 'saveManifestNote']);
+    // Discrepancy report preview, dispatch, and CSV export endpoints
+    Route::get('/stations/{stationId}/discrepancy-report/preview', [AdminController::class, 'previewDiscrepancyReport'])
+        ->name('api.admin.stations.discrepancy-report.preview');
+    Route::post('/stations/{stationId}/discrepancy-report/send', [AdminController::class, 'sendDiscrepancyReport'])
+        ->name('api.admin.stations.discrepancy-report.send');
+    Route::get('/stations/{stationId}/discrepancy-report/export.csv', [AdminController::class, 'exportDiscrepancyReportCsv'])
+        ->name('api.admin.stations.discrepancy-report.export.csv');
 
-    // ADDED: Discrepancy report email dispatch endpoint
-    Route::post('/stations/{stationId}/discrepancy-report', function (Request $request, $stationId) {
+    // Legacy discrepancy report email dispatch endpoint
+    Route::post('/stations/{stationId}/discrepancy-report', function (Request $request, int $stationId) {
         $station = Station::findOrFail($stationId);
         $discrepancies = $request->input('discrepancies', []);
 
-        Mail::send('emails.discrepancy-report', ['station' => $station, 'discrepancies' => $discrepancies], function ($message) use ($station) {
+        Mail::send('emails.discrepancy-report', ['station' => $station, 'discrepancies' => $discrepancies], function ($message) use ($station): void {
             $message->to($station->manager_email ?? 'flexcoment@gmail.com')
                 ->subject("Discrepancy Report: {$station->unique_identifier} - ".now()->format('Y-m-d'));
         });
 
         return response()->json(['success' => true, 'message' => 'Report sent successfully.']);
     });
+});
+
+// 4. ADMINISTRATOR-ONLY MANAGEMENT JSON API
+Route::prefix('admin')->middleware(['web', 'workspace', 'administrator'])->group(function () {
+    Route::get('/accounts', [AdminController::class, 'manageAccounts']);
+    Route::post('/accounts', [AdminController::class, 'storeAccount']);
+    Route::post('/stations', [AdminController::class, 'storeStation']);
+
+    // Static/action paths BEFORE wildcard parameter routes
+    Route::put('/stations/bulk-update', [AdminController::class, 'bulkUpdateStations']);
+    Route::put('/stations/settings', [AdminController::class, 'updateStationSettings']);
+
+    // Parameterized Station Routes
+    Route::get('/stations/{stationId}/master-list/items', [AdminController::class, 'getMasterListItems']);
+    Route::delete('/stations/{stationId}/master-list/clear', [AdminController::class, 'clearMasterList']);
+    Route::post('/stations/{stationId}/save-batch', [AdminController::class, 'saveAndArchiveBatch']);
+    Route::post('/stations/{stationId}/notes', [AdminController::class, 'saveManifestNote']);
 
     Route::put('/stations/{id}', [AdminController::class, 'updateStation']);
     Route::delete('/stations/{id}', [AdminController::class, 'destroyStation']);
@@ -76,9 +86,10 @@ Route::prefix('admin')->middleware(['web', 'workspace', 'administrator'])->group
     Route::post('/stations/{stationId}/sms-reminders', [AdminController::class, 'processCustomerSmsReminders']);
     Route::post('/returns/{returnedPackageId}/pickup', [AdminController::class, 'createReturnPickup']);
     Route::post('/returns/pickups/{pickupId}/verify-otp', [AdminController::class, 'verifyReturnOtp']);
+    Route::post('/returns/pickups/{pickupId}/resend-otp', [AdminController::class, 'resendReturnOtp']);
 });
 
-// 4. UTILITY & USER CONTEXT API
+// 5. UTILITY & USER CONTEXT API
 Route::get('/user-context', function (Request $request) {
     $user = $request->user();
 
@@ -91,13 +102,11 @@ Route::get('/user-context', function (Request $request) {
 })->middleware(['web', 'workspace']);
 
 Route::prefix('sms')->middleware(['web', 'workspace', 'administrator'])->group(function () {
-    // Template CRUD
     Route::get('/templates', [SmsCampaignApiController::class, 'templates']);
     Route::post('/templates', [SmsCampaignApiController::class, 'storeTemplate']);
     Route::match(['put', 'patch'], '/templates/{template}', [SmsCampaignApiController::class, 'updateTemplate']);
     Route::delete('/templates/{template}', [SmsCampaignApiController::class, 'destroyTemplate']);
 
-    // Campaign & Masterlist actions
     Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist']);
     Route::post('/campaigns/{campaign}/send', [SmsCampaignApiController::class, 'sendBatches']);
     Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit']);
@@ -109,7 +118,7 @@ Route::prefix('sms')->middleware(['web', 'workspace', 'administrator'])->group(f
 Route::post('/sms/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed'])->middleware(['web', 'workspace', 'administrator']);
 Route::post('/sms/webhooks/dlr', [SmsCampaignApiController::class, 'deliveryReportWebhook']);
 
-// Telemetry & Admin Access routes with web session + activity logging
+// 6. TELEMETRY & RETURNS OPERATIONS API
 Route::middleware(['web', 'workspace'])->group(function () {
     Route::post('/returns/send-contact', [AdminController::class, 'sendReturnPackageReport'])
         ->middleware('throttle:15,1')
@@ -123,6 +132,9 @@ Route::middleware(['web', 'workspace'])->group(function () {
     Route::post('/returns/pickups/{pickupId}/verify-otp', [AdminController::class, 'verifyReturnOtp'])
         ->middleware('throttle:10,1')
         ->name('api.operations.returns.verify-otp');
+    Route::post('/returns/pickups/{pickupId}/resend-otp', [AdminController::class, 'resendReturnOtp'])
+        ->middleware('throttle:8,1')
+        ->name('api.operations.returns.resend-otp');
 
     Route::post('/telemetry/action', fn () => response()->json(['recorded' => true]))
         ->name('api.telemetry.action');
@@ -141,22 +153,5 @@ Route::middleware(['web', 'workspace'])->group(function () {
         Route::post('/stations/{targetStation}/reactivate', [InviteAccessController::class, 'reactivateStation'])->name('stations.reactivate');
         Route::post('/security-blacklist/{type}/{key}/revoke', [AccessTelemetryController::class, 'revokeSecurityBlacklist'])
             ->name('security-blacklist.revoke');
-    });
-});
-
-// Operators see only their assigned station. Admin accounts can still use the full admin station endpoints above.
-Route::middleware(['web', 'workspace'])->group(function () {
-    Route::get('/admin/stations', [AdminController::class, 'indexStations']);
-    Route::get('/admin/stations/{stationId}/details', [AdminController::class, 'getStationDetails']);
-    Route::post('/admin/stations/{stationId}/discrepancy-report', function (Request $request, int $stationId) {
-        $station = Station::findOrFail($stationId);
-        $discrepancies = $request->input('discrepancies', []);
-
-        Mail::send('emails.discrepancy-report', ['station' => $station, 'discrepancies' => $discrepancies], function ($message) use ($station): void {
-            $message->to($station->manager_email ?? 'flexcoment@gmail.com')
-                ->subject("Discrepancy Report: {$station->unique_identifier} - ".now()->format('Y-m-d'));
-        });
-
-        return response()->json(['success' => true, 'message' => 'Report sent successfully.']);
     });
 });
