@@ -1,211 +1,84 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Station Discrepancy Report</title>
-  <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-      background-color: #f1f5f9;
-      color: #0f172a;
-      margin: 0;
-      padding: 0;
-      -webkit-font-smoothing: antialiased;
-    }
-    .email-wrapper {
-      max-width: 650px;
-      margin: 0 auto;
-      padding: 24px;
-    }
-    .email-card {
-      background: #ffffff;
-      border-radius: 16px;
-      overflow: hidden;
-      border: 1px solid #e2e8f0;
-      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
-    }
-    .email-header {
-      background: linear-gradient(135deg, #0f172a 0%, #0f766e 100%);
-      color: #ffffff;
-      padding: 24px 32px;
-    }
-    .email-header h1 {
-      margin: 0 0 4px 0;
-      font-size: 20px;
-      font-weight: 700;
-      letter-spacing: -0.025em;
-    }
-    .email-header p {
-      margin: 0;
-      font-size: 13px;
-      color: #99f6e4;
-    }
-    .email-body {
-      padding: 32px;
-    }
-    .meta-box {
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 16px 20px;
-      margin-bottom: 24px;
-    }
-    .meta-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 13px;
-      margin-bottom: 8px;
-    }
-    .meta-row:last-child {
-      margin-bottom: 0;
-    }
-    .meta-label {
-      color: #64748b;
-      font-weight: 600;
-    }
-    .meta-value {
-      color: #0f172a;
-      font-weight: 700;
-    }
-    .table-title {
-      font-size: 14px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #475569;
-      margin-bottom: 12px;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 24px;
-    }
-    th {
-      background: #f1f5f9;
-      color: #475569;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      text-align: left;
-      padding: 10px 12px;
-      border-bottom: 2px solid #e2e8f0;
-    }
-    td {
-      padding: 12px;
-      font-size: 13px;
-      border-bottom: 1px solid #f1f5f9;
-      vertical-align: middle;
-    }
-    .badge {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 9999px;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: capitalize;
-    }
-    .badge-missing {
-      background: #fee2e2;
-      color: #991b1b;
-      border: 1px solid #fecaca;
-    }
-    .badge-unexpected {
-      background: #fef3c7;
-      color: #92400e;
-      border: 1px solid #fde68a;
-    }
-    .code-text {
-      font-family: monospace;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .email-footer {
-      background: #f8fafc;
-      padding: 20px 32px;
-      text-align: center;
-      font-size: 12px;
-      color: #94a3b8;
-      border-top: 1px solid #e2e8f0;
-    }
-  </style>
+    <meta charset="UTF-8">
+    <title>Discrepancy Report - {{ $station->unique_identifier ?? 'Station' }}</title>
 </head>
-<body>
-  <div class="email-wrapper">
-    <div class="email-card">
-      <!-- Header -->
-      <div class="email-header">
-        <h1>Station Discrepancy & Reconciliation Report</h1>
-        <p>Automated Scan Audit Summary • Flexcom Logistics</p>
-      </div>
+<body style="margin: 0; padding: 24px; background-color: #f8fafc; font-family: Arial, Helvetica, sans-serif; color: #0f172a;">
+    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
+        <tr>
+            <td style="background-color: #0f172a; color: #ffffff; padding: 20px 24px;">
+                <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #94a3b8;">PickUp Hub Operations</div>
+                <h1 style="margin: 6px 0 0; font-size: 18px; font-weight: 700;">
+                    Station Discrepancy Report — {{ $station->unique_identifier ?? ('Station #' . ($station->id ?? '')) }}
+                </h1>
+            </td>
+        </tr>
 
-      <!-- Body Content -->
-      <div class="email-body">
-        <div class="meta-box">
-          <div class="meta-row">
-            <span class="meta-label">Station ID / Hub:</span>
-            <span class="meta-value">{{ $station->unique_identifier ?? 'N/A' }}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">Manager In Charge:</span>
-            <span class="meta-value">{{ $station->manager_name ?? 'Station Attendant' }}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">Reconciliation Timestamp:</span>
-            <span class="meta-value">{{ now()->format('Y-m-d H:i:s') }}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">Total Discrepancies Flagged:</span>
-            <span class="meta-value" style="color: #e11d48;">{{ count($discrepancies) }} items</span>
-          </div>
-        </div>
+        <tr>
+            <td style="padding: 20px 24px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #334155;">
+                <p style="margin: 0 0 6px;"><strong>Station Identifier:</strong> {{ $station->unique_identifier ?? 'N/A' }}</p>
+                @if(!empty($station->name))
+                    <p style="margin: 0 0 6px;"><strong>Station Name:</strong> {{ $station->name }}</p>
+                @endif
+                <p style="margin: 0;"><strong>Generated At:</strong> {{ now()->format('Y-m-d H:i:s T') }}</p>
+            </td>
+        </tr>
 
-        <div class="table-title">Flagged Discrepancies Breakdown</div>
+        @php
+            $missingItems = $missing_items ?? ($discrepancies['missing_items'] ?? []);
+            $unexpectedItems = $unexpected_items ?? ($discrepancies['unexpected_items'] ?? []);
+            $filteredInvalidScans = $filtered_invalid_scans ?? ($discrepancies['filtered_invalid_scans'] ?? []);
+            $flatDiscrepancies = is_array($discrepancies ?? null) && array_is_list($discrepancies) ? $discrepancies : [];
+        @endphp
 
-        @if(empty($discrepancies))
-          <p style="font-size: 13px; color: #64748b; font-style: italic;">No discrepancies recorded. All scanned items match master manifest constraints.</p>
-        @else
-          <table>
-            <thead>
-              <tr>
-                <th>Tracking Number</th>
-                <th>Hub Code</th>
-                <th>Status</th>
-                <th>Aging</th>
-                <th>Note / Remarks</th>
-              </tr>
-            </thead>
-            <tbody>
-              @foreach($discrepancies as $item)
-                <tr>
-                  <td><span class="code-text">{{ $item['code'] ?? '—' }}</span></td>
-                  <td style="color: #475569; font-weight: 600;">{{ $item['hub'] ?? 'KE-3PL-Flexcom' }}</td>
-                  <td>
-                    @if(($item['status'] ?? '') === 'missing')
-                      <span class="badge badge-missing">✕ Missing</span>
-                    @else
-                      <span class="badge badge-unexpected">⚠ Unexpected</span>
-                    @endif
-                  </td>
-                  <td><strong style="color: #334155;">{{ $item['aging'] ?? 0 }}d</strong></td>
-                  <td style="color: #64748b; font-size: 12px;">{{ $item['note'] ?? '—' }}</td>
-                </tr>
-              @endforeach
-            </tbody>
-          </table>
-        @endif
+        <tr>
+            <td style="padding: 20px 24px; font-size: 13px;">
+                <h2 style="margin: 0 0 8px; font-size: 14px; color: #be123c;">Missing Items ({{ count($missingItems) }})</h2>
+                @if(count($missingItems) > 0)
+                    <ul style="margin: 0 0 18px; padding-left: 20px; font-family: monospace; color: #1e293b;">
+                        @foreach($missingItems as $item)
+                            <li style="margin-bottom: 4px;">{{ is_array($item) ? ($item['tracking_number'] ?? json_encode($item)) : $item }}</li>
+                        @endforeach
+                    </ul>
+                @else
+                    <p style="margin: 0 0 18px; color: #64748b;">No missing items reported.</p>
+                @endif
 
-        <p style="font-size: 12px; color: #64748b; line-height: 1.5; margin-top: 24px;">
-          <strong>Note:</strong> Per company policy and cycle-count guidelines, missing parcels left unaccounted for or unauthorized swaps/losses will incur attendant verification responsibility. Please address these discrepancies immediately.
-        </p>
-      </div>
+                <h2 style="margin: 0 0 8px; font-size: 14px; color: #b45309;">Unexpected Valid Items ({{ count($unexpectedItems) }})</h2>
+                @if(count($unexpectedItems) > 0)
+                    <ul style="margin: 0 0 18px; padding-left: 20px; font-family: monospace; color: #1e293b;">
+                        @foreach($unexpectedItems as $item)
+                            <li style="margin-bottom: 4px;">{{ is_array($item) ? ($item['tracking_number'] ?? json_encode($item)) : $item }}</li>
+                        @endforeach
+                    </ul>
+                @else
+                    <p style="margin: 0 0 18px; color: #64748b;">No unexpected valid items reported.</p>
+                @endif
 
-      <!-- Footer -->
-      <div class="email-footer">
-        <p>&copy; {{ date('Y') }} Flexcom Enterprises Logistics Partner. All rights reserved.</p>
-      </div>
-    </div>
-  </div>
+                @if(count($flatDiscrepancies) > 0)
+                    <h2 style="margin: 0 0 8px; font-size: 14px; color: #0f172a;">Discrepancy Entries ({{ count($flatDiscrepancies) }})</h2>
+                    <ul style="margin: 0 0 18px; padding-left: 20px; font-family: monospace; color: #1e293b;">
+                        @foreach($flatDiscrepancies as $entry)
+                            <li style="margin-bottom: 4px;">{{ is_array($entry) ? json_encode($entry) : $entry }}</li>
+                        @endforeach
+                    </ul>
+                @endif
+
+                <p style="margin: 12px 0 0; font-size: 12px; color: #64748b;">
+                    <strong>Filtered Invalid Scans / Typos Excluded ({{ count($filteredInvalidScans) }}):</strong>
+                    <span style="font-family: monospace;">
+                        {{ count($filteredInvalidScans) > 0 ? implode(', ', $filteredInvalidScans) : 'None' }}
+                    </span>
+                </p>
+            </td>
+        </tr>
+
+        <tr>
+            <td style="background-color: #f1f5f9; padding: 14px 24px; font-size: 11px; color: #64748b; text-align: center;">
+                Automated report generated by PickUp Hub.
+            </td>
+        </tr>
+    </table>
 </body>
 </html>
