@@ -3,16 +3,16 @@
 @section('title', 'PickUp Hub | Sign In')
 
 @section('content')
-<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-hub-900 to-slate-800 overflow-y-auto">
+<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-sky-950 to-slate-800 overflow-y-auto">
   <div class="max-w-md w-full bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-100 my-auto">
-    
+
     <!-- Header Banner -->
-    <div class="bg-gradient-to-r from-hub-600 to-hub-800 p-6 text-white text-center">
+    <div class="bg-gradient-to-r from-sky-700 to-sky-900 p-6 text-white text-center">
       <div class="inline-flex items-center justify-center w-14 h-14 rounded-full bg-white/10 backdrop-blur-md mb-3 border border-white/20 shadow-inner">
         <i class="fa-solid font-bold text-2xl text-white fa-truck-fast"></i>
       </div>
       <h1 class="text-2xl font-bold tracking-tight">pickuphub.xyz</h1>
-      <p class="text-hub-100 text-xs mt-1">Logistics & Linehaul Dispatch System</p>
+      <p class="text-sky-100 text-xs mt-1">Logistics &amp; Linehaul Dispatch System</p>
     </div>
 
     <!-- Login Form Body -->
@@ -40,14 +40,14 @@
             <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
               <i class="fa-regular fa-envelope text-slate-400"></i>
             </div>
-            <input type="email" name="email" id="email-input" required
-              class="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-hub-500 focus:border-hub-500 text-sm placeholder-slate-400 transition"
+            <input type="email" name="email" id="email-input" required autocomplete="email"
+              class="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-500 focus:border-sky-500 text-sm placeholder-slate-400 transition"
               placeholder="name@pickuphub.xyz" value="{{ old('email') }}">
           </div>
         </div>
 
         <button type="submit"
-          class="w-full bg-hub-600 hover:bg-hub-700 text-white font-medium py-2.5 px-4 rounded-lg shadow-md transition flex items-center justify-center gap-2 text-sm cursor-pointer">
+          class="w-full bg-sky-700 hover:bg-sky-800 text-white font-medium py-2.5 px-4 rounded-lg shadow-md transition flex items-center justify-center gap-2 text-sm cursor-pointer">
           <span>Continue</span>
           <i class="fa-solid fa-arrow-right text-xs"></i>
         </button>
@@ -62,5 +62,4 @@
 
   </div>
 </div>
-
 @endsection
