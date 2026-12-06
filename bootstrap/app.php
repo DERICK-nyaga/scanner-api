@@ -4,6 +4,7 @@ use App\Http\Middleware\EnsureActiveUser;
 use App\Http\Middleware\EnsureAdministrator;
 use App\Http\Middleware\EnsureWorkspaceAccess;
 use App\Http\Middleware\LogUserActivity;
+use App\Http\Middleware\SecurityHeadersMiddleware;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -18,11 +19,16 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
+        $middleware->trustProxies(at: '*');
+
+        // $middleware->prepend(SecurityHeadersMiddleware::class);
+
         $middleware->alias([
             'active.user' => EnsureActiveUser::class,
             'log.activity' => LogUserActivity::class,
             'workspace' => EnsureWorkspaceAccess::class,
             'administrator' => EnsureAdministrator::class,
+            // 'security.headers' => SecurityHeadersMiddleware::class,
         ]);
 
         $middleware->web(append: [
