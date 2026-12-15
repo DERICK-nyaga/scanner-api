@@ -78,6 +78,8 @@ class SmsCampaignApiController extends Controller
 
     public function show(SmsCampaign $campaign): JsonResponse
     {
+        $this->processor->expireIfOlderThanThirtyMinutes($campaign);
+
         $campaign->load('template')->loadCount([
             'contacts as eligible_count' => fn ($q) => $q->where('is_archived', false)->where('eligibility_status', 'eligible'),
             'contacts as excluded_count' => fn ($q) => $q->where('is_archived', false)->where('eligibility_status', '!=', 'eligible'),
@@ -372,6 +374,8 @@ class SmsCampaignApiController extends Controller
         }
 
         try {
+            $this->processor->expireIfOlderThanThirtyMinutes($campaign);
+
             if ($request->filled('message')) {
                 $campaign->update(['default_message' => $messageBody]);
             }
@@ -546,6 +550,8 @@ class SmsCampaignApiController extends Controller
 
     public function contacts(Request $request, SmsCampaign $campaign): JsonResponse
     {
+        $this->processor->expireIfOlderThanThirtyMinutes($campaign);
+
         $query = $campaign->contacts()
             ->where('is_archived', false)
             ->latest('id');
