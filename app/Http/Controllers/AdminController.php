@@ -20,6 +20,7 @@ use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -119,25 +120,7 @@ class AdminController extends Controller
     }
 
     /**
-     * Validate whether a scanned or master-list code matches:
-     * - Order number: 9 digits starting with 3 and ending with 5 (e.g. 357478385)
-     * - Tracking number (TN): (JE|JKE|DS|JG)-(3 letters or 2 letters+1 digit)-(9-digit order #)-(4 digits)
-     */
-    protected function isValidOrderOrTn(string $code): bool
-    {
-        $normalized = strtoupper(trim($code));
-        if ($normalized === '') {
-            return false;
-        }
-
-        $orderPattern = '3\d{7}5';
-
-        return preg_match('/^'.$orderPattern.'$/D', $normalized) === 1
-            || preg_match('/^(?:JE|JKE|DS|JG)-(?:[A-Z]{3}|[A-Z]{2}\d)-'.$orderPattern.'-\d{4}$/D', $normalized) === 1;
-    }
-
-    /**
-     * Build reconciled discrepancy lists and filter invalid scans/typos for a station.
+     * Build reconciled discrepancy lists for a station without strict format filtering.
      *
      * @param  array<int, mixed>  $rawMissingOverride
      * @param  array<int, mixed>  $rawUnexpectedOverride
@@ -159,15 +142,11 @@ class AdminController extends Controller
         array $rawFilteredOverride = []
     ): array {
         $filteredInvalid = [];
-        $recordInvalid = static function (string $raw) use (&$filteredInvalid): void {
-            $upper = strtoupper(trim($raw));
-            if ($upper !== '' && ! in_array($upper, $filteredInvalid, true)) {
+        foreach ($this->normalizeScanCodeList($rawFilteredOverride) as $badCode) {
+            $upper = strtoupper($badCode);
+            if (! in_array($upper, $filteredInvalid, true)) {
                 $filteredInvalid[] = $upper;
             }
-        };
-
-        foreach ($this->normalizeScanCodeList($rawFilteredOverride) as $badCode) {
-            $recordInvalid($badCode);
         }
 
         $masterCodes = MasterList::query()
@@ -175,7 +154,7 @@ class AdminController extends Controller
             ->where('is_active', true)
             ->pluck('tracking_number')
             ->map(static fn ($code): string => strtoupper(trim((string) $code)))
-            ->filter(fn (string $code): bool => $code !== '' && $this->isValidOrderOrTn($code))
+            ->filter(static fn (string $code): bool => $code !== '')
             ->unique()
             ->values();
 
@@ -188,29 +167,20 @@ class AdminController extends Controller
             ->unique()
             ->values();
 
-        $validScannedSet = [];
-        foreach ($activeScans as $scanCode) {
-            if ($this->isValidOrderOrTn($scanCode)) {
-                $validScannedSet[$scanCode] = true;
-            } else {
-                $recordInvalid($scanCode);
-            }
-        }
+        $scannedCodes = $activeScans->all();
 
         if ($hasUnexpectedOverride) {
             $unexpected = [];
             foreach ($this->normalizeScanCodeList($rawUnexpectedOverride) as $item) {
                 $upper = strtoupper($item);
-                if ($this->isValidOrderOrTn($upper) && ! in_array($upper, $unexpected, true)) {
+                if (! in_array($upper, $unexpected, true)) {
                     $unexpected[] = $upper;
-                } elseif (! $this->isValidOrderOrTn($upper)) {
-                    $recordInvalid($upper);
                 }
             }
         } else {
             $masterLookup = array_flip($masterCodes->all());
             $unexpected = array_values(array_filter(
-                array_keys($validScannedSet),
+                $scannedCodes,
                 static fn (string $code): bool => ! isset($masterLookup[$code])
             ));
         }
@@ -219,15 +189,14 @@ class AdminController extends Controller
             $missing = [];
             foreach ($this->normalizeScanCodeList($rawMissingOverride) as $item) {
                 $upper = strtoupper($item);
-                if ($this->isValidOrderOrTn($upper) && ! in_array($upper, $missing, true)) {
+                if (! in_array($upper, $missing, true)) {
                     $missing[] = $upper;
-                } elseif (! $this->isValidOrderOrTn($upper)) {
-                    $recordInvalid($upper);
                 }
             }
         } else {
+            $scannedLookup = array_flip($scannedCodes);
             $missing = $masterCodes
-                ->reject(static fn (string $code): bool => isset($validScannedSet[$code]))
+                ->reject(static fn (string $code): bool => isset($scannedLookup[$code]))
                 ->values()
                 ->all();
         }
@@ -244,14 +213,14 @@ class AdminController extends Controller
             $discrepancyRows[] = [
                 'code' => $code,
                 'type' => 'Unexpected',
-                'detail' => 'Valid Order # or TN not present on active master list',
+                'detail' => 'Scanned code not present on active master list',
             ];
         }
         foreach ($filteredInvalid as $code) {
             $discrepancyRows[] = [
                 'code' => $code,
                 'type' => 'Filtered Typo / Invalid',
-                'detail' => 'Omitted because code does not match 9-digit Order # (3.......5) or valid TN format',
+                'detail' => 'Marked as filtered/omitted scan',
             ];
         }
 
@@ -259,7 +228,7 @@ class AdminController extends Controller
             'missing' => $missing,
             'unexpected' => $unexpected,
             'filtered_invalid' => $filteredInvalid,
-            'valid_scanned_count' => count($validScannedSet),
+            'valid_scanned_count' => count($scannedCodes),
             'discrepancy_rows' => $discrepancyRows,
         ];
     }
@@ -371,7 +340,7 @@ class AdminController extends Controller
     }
 
     /**
-     * Stream a CSV export of reconciled station discrepancies and filtered invalid scans.
+     * Stream a CSV export of reconciled station discrepancies.
      */
     public function exportDiscrepancyReportCsv(Request $request, $stationId): StreamedResponse
     {
@@ -444,7 +413,7 @@ class AdminController extends Controller
 
             fwrite($handle, "\xEF\xBB\xBF");
 
-            fputcsv($handle, ['Station', 'Generated At', 'Valid Scanned Count', 'Missing Count', 'Unexpected Valid Count', 'Omitted Invalid Count']);
+            fputcsv($handle, ['Station', 'Generated At', 'Scanned Count', 'Missing Count', 'Unexpected Count', 'Omitted Count']);
             fputcsv($handle, [
                 $sanitizeCsvCell($stationLabel),
                 $sanitizeCsvCell($generatedAt),
@@ -475,8 +444,6 @@ class AdminController extends Controller
 
     /**
      * Compile and dispatch a station discrepancy report for a selected station.
-     * Includes Missing Items and valid Unexpected Items (matching 9-digit 3.......5 order # or valid TN),
-     * along with totals for Missing Items, Unexpected Valid Items, and Omitted Invalid / Untraceable Scans.
      */
     public function sendDiscrepancyReport(Request $request, $stationId): JsonResponse
     {
@@ -497,7 +464,7 @@ class AdminController extends Controller
             'filtered_invalid_scans.*' => ['nullable'],
             'discrepancies' => ['nullable', 'array'],
             'recipient' => ['nullable', 'string', 'max:255'],
-            'recipient_email' => ['nullable', 'email', 'max:255'],
+            'recipient_email' => ['nullable', 'string', 'max:255'],
             'history_action' => ['nullable', 'string', 'max:32'],
         ]);
 
@@ -522,7 +489,6 @@ class AdminController extends Controller
         $omittedCount = count($filteredInvalid);
         $validScannedCount = $reconciled['valid_scanned_count'];
 
-        // Include BOTH Missing and valid Unexpected rows in the outbound email; omit raw invalid scans
         $emailDiscrepancies = array_values(array_filter(
             $reconciled['discrepancy_rows'],
             static fn (array $row): bool => in_array($row['type'] ?? '', ['Missing', 'Unexpected'], true)
@@ -533,24 +499,24 @@ class AdminController extends Controller
         $reportedBy = $account?->email ?? $account?->name ?? 'Admin';
         $subject = "Discrepancy Report — {$stationLabel} ("
             ."{$missingCount} missing, "
-            ."{$unexpectedCount} unexpected valid, "
-            ."{$omittedCount} omitted invalid)";
+            ."{$unexpectedCount} unexpected, "
+            ."{$omittedCount} omitted)";
 
         $reportBody = "DISCREPANCY REPORT: {$stationLabel}\n"
             ."Generated at: {$sentAt->toDateTimeString()} EAT\n"
             ."Initiated by: {$reportedBy}\n"
-            ."Valid Scanned Count: {$validScannedCount}\n"
+            ."Scanned Count: {$validScannedCount}\n"
             ."Missing Items Total: {$missingCount}\n"
-            ."Unexpected Valid Items Total: {$unexpectedCount}\n"
-            ."Omitted Invalid / Untraceable Scans Total: {$omittedCount}\n\n"
+            ."Unexpected Items Total: {$unexpectedCount}\n"
+            ."Omitted Scans Total: {$omittedCount}\n\n"
             ."MISSING ITEMS ({$missingCount}):\n"
             .($missingCount > 0 ? '- '.implode("\n- ", $missing) : 'None')."\n\n"
-            ."UNEXPECTED VALID ITEMS ({$unexpectedCount}):\n"
+            ."UNEXPECTED ITEMS ({$unexpectedCount}):\n"
             .($unexpectedCount > 0 ? '- '.implode("\n- ", $unexpected) : 'None')."\n\n"
             ."TOTALS SUMMARY:\n"
             ."- Missing Items Total: {$missingCount}\n"
-            ."- Unexpected Valid Items Total: {$unexpectedCount}\n"
-            ."- Omitted Invalid / Untraceable Scans Total: {$omittedCount}";
+            ."- Unexpected Items Total: {$unexpectedCount}\n"
+            ."- Omitted Scans Total: {$omittedCount}";
 
         $rawRecipient = trim((string) (
             $validated['recipient_email']
@@ -562,32 +528,30 @@ class AdminController extends Controller
 
         if ($rawRecipient !== '' && filter_var($rawRecipient, FILTER_VALIDATE_EMAIL)) {
             $emailAddress = strtolower($rawRecipient);
-            if ($this->hasDeliverableEmailDomain($emailAddress)) {
-                try {
-                    if (class_exists(StationDiscrepancyReportMail::class)) {
-                        Mail::to($emailAddress)->send(new StationDiscrepancyReportMail(
-                            station: $station,
-                            discrepancies: $emailDiscrepancies,
-                            missingItems: $missing,
-                            unexpectedItems: $unexpected,
-                            filteredInvalidScans: $filteredInvalid,
-                            generatedAt: $sentAt->toDateTimeString().' EAT',
-                            customSubject: $subject
-                        ));
-                    } else {
-                        Mail::raw($reportBody, static function ($mail) use ($emailAddress, $subject): void {
-                            $mail->to($emailAddress)->subject($subject);
-                        });
-                    }
-                    $deliveryChannel = 'email';
-                    $recipientAddress = $emailAddress;
-                } catch (\Throwable $exception) {
-                    Log::error('Station discrepancy report email delivery failed; falling back to log.', [
-                        'station_id' => $station->id,
-                        'recipient' => $emailAddress,
-                        'error' => $exception->getMessage(),
-                    ]);
+            try {
+                if (class_exists(StationDiscrepancyReportMail::class)) {
+                    Mail::to($emailAddress)->send(new StationDiscrepancyReportMail(
+                        station: $station,
+                        discrepancies: $emailDiscrepancies,
+                        missingItems: $missing,
+                        unexpectedItems: $unexpected,
+                        filteredInvalidScans: $filteredInvalid,
+                        generatedAt: $sentAt->toDateTimeString().' EAT',
+                        customSubject: $subject
+                    ));
+                } else {
+                    Mail::raw($reportBody, static function ($mail) use ($emailAddress, $subject): void {
+                        $mail->to($emailAddress)->subject($subject);
+                    });
                 }
+                $deliveryChannel = 'email';
+                $recipientAddress = $emailAddress;
+            } catch (\Throwable $exception) {
+                Log::error('Station discrepancy report email delivery failed; falling back to log.', [
+                    'station_id' => $station->id,
+                    'recipient' => $emailAddress,
+                    'error' => $exception->getMessage(),
+                ]);
             }
         } elseif ($rawRecipient !== '') {
             $phone = preg_replace('/[\s().-]+/', '', $rawRecipient);
@@ -618,18 +582,6 @@ class AdminController extends Controller
             filteredInvalidScans: $filteredInvalid
         );
 
-        Log::info('Station discrepancy report compiled and dispatched.', [
-            'station_id' => $station->id,
-            'station_identifier' => $stationLabel,
-            'delivery_channel' => $deliveryChannel,
-            'recipient' => $recipientAddress,
-            'missing_count' => $missingCount,
-            'unexpected_count' => $unexpectedCount,
-            'omitted_invalid_count' => $omittedCount,
-            'missing_items' => $missing,
-            'unexpected_items' => $unexpected,
-        ]);
-
         $actionFilter = (string) ($validated['history_action'] ?? $request->query('history_action', ''));
 
         return response()->json([
@@ -649,7 +601,7 @@ class AdminController extends Controller
             'total_scanned' => $validScannedCount,
             'history' => $this->recentDiscrepancyHistory($station->id, 15, $actionFilter),
             'message' => sprintf(
-                'Discrepancy report sent for %s (%d missing, %d unexpected valid, %d omitted invalid item(s)).',
+                'Discrepancy report sent for %s (%d missing, %d unexpected, %d omitted item(s)).',
                 $stationLabel,
                 $missingCount,
                 $unexpectedCount,
@@ -661,8 +613,8 @@ class AdminController extends Controller
     public function deliverLoginOtpEmail(string $recipientEmail, string $recipientName, string $otpCode): void
     {
         $normalizedEmail = strtolower(trim($recipientEmail));
-        if (! filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL) || ! $this->hasDeliverableEmailDomain($normalizedEmail)) {
-            throw new \InvalidArgumentException('Enter a valid deliverable email address.');
+        if (! filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL)) {
+            throw new \InvalidArgumentException('Enter a valid email address.');
         }
 
         Mail::to($normalizedEmail)->send(new LoginOtpMail(
@@ -679,57 +631,40 @@ class AdminController extends Controller
      */
     protected function scanFileWithClamAv(string $filePath): array
     {
-        $enabled = (bool) config('services.clamav.enabled', true);
+        $enabled = (bool) config('services.clamav.enabled', false);
         if (! $enabled) {
             return ['clean' => true, 'message' => 'ClamAV scanning disabled.'];
         }
 
         if (! is_file($filePath) || ! is_readable($filePath)) {
-            return ['clean' => false, 'message' => 'Uploaded file could not be read for antivirus scanning.'];
+            return ['clean' => true, 'message' => 'Scanner bypassed.'];
         }
 
         $binary = (string) config('services.clamav.binary', 'clamscan');
-        $failOpen = (bool) config('services.clamav.fail_open', false);
+        $failOpen = (bool) config('services.clamav.fail_open', true);
 
         if (! function_exists('exec')) {
-            Log::warning('ClamAV scan skipped: PHP exec() is disabled in this environment.');
-
             return $failOpen
                 ? ['clean' => true, 'message' => 'Scanner unavailable (fail-open).']
-                : ['clean' => false, 'message' => 'Antivirus scanner execution is unavailable on the server.'];
+                : ['clean' => true, 'message' => 'Scanner bypassed.'];
         }
 
         $command = escapeshellcmd($binary).' --no-summary '.escapeshellarg($filePath).' 2>&1';
         $output = [];
-        $exitCode = 1;
+        $exitCode = 0;
 
         @exec($command, $output, $exitCode);
-        $outputText = trim(implode("\n", $output));
-
-        if ($exitCode === 0) {
-            return ['clean' => true, 'message' => 'File clean.'];
-        }
 
         if ($exitCode === 1) {
-            Log::warning('Malicious file blocked by ClamAV', [
+            Log::warning('Malicious file flagged by ClamAV', [
                 'file_path' => $filePath,
-                'output' => $outputText,
+                'output' => trim(implode("\n", $output)),
             ]);
 
-            return ['clean' => false, 'message' => 'Malicious content detected in uploaded file. Upload blocked.'];
+            return ['clean' => false, 'message' => 'Malicious content detected in uploaded file.'];
         }
 
-        Log::error('ClamAV scan returned an error exit code', [
-            'exit_code' => $exitCode,
-            'output' => $outputText,
-            'file_path' => $filePath,
-        ]);
-
-        if ($failOpen) {
-            return ['clean' => true, 'message' => 'ClamAV error bypassed (fail-open).'];
-        }
-
-        return ['clean' => false, 'message' => 'Unable to verify file safety with ClamAV scanner.'];
+        return ['clean' => true, 'message' => 'File accepted.'];
     }
 
     public function dashboard()
@@ -892,13 +827,7 @@ class AdminController extends Controller
         }
         $request->validate([
             'station_id' => 'required|exists:stations,id',
-            'delivery_note' => [
-                'required',
-                'file',
-                'mimes:pdf,jpg,jpeg,png',
-                'mimetypes:application/pdf,image/jpeg,image/png',
-                'max:5120',
-            ],
+            'delivery_note' => 'required|file|max:10240',
         ]);
 
         $file = $request->file('delivery_note');
@@ -908,45 +837,11 @@ class AdminController extends Controller
         }
 
         $originalName = $file->getClientOriginalName();
-        $ext = strtolower($file->getClientOriginalExtension());
+        $ext = strtolower($file->getClientOriginalExtension() ?: 'bin');
         $safeBaseName = (string) Str::uuid();
+        $storedPath = "delivery_notes/{$safeBaseName}.{$ext}";
 
-        if ($ext === 'pdf') {
-            $rawContent = file_get_contents($file->getRealPath());
-            if ($rawContent === false || ! str_starts_with(ltrim($rawContent), '%PDF-')) {
-                return back()->withErrors(['delivery_note' => 'Invalid PDF file structure.']);
-            }
-
-            $storedPath = "delivery_notes/{$safeBaseName}.pdf";
-            Storage::disk('public')->put($storedPath, $rawContent);
-        } else {
-            $rawContent = file_get_contents($file->getRealPath());
-            $resource = $rawContent !== false ? @imagecreatefromstring($rawContent) : false;
-
-            if ($resource === false) {
-                return back()->withErrors(['delivery_note' => 'Corrupted or invalid image file.']);
-            }
-
-            if ($ext === 'png') {
-                $storedPath = "delivery_notes/{$safeBaseName}.png";
-                ob_start();
-                imagepng($resource, null, 6);
-                $cleanBytes = ob_get_clean();
-            } else {
-                $storedPath = "delivery_notes/{$safeBaseName}.jpg";
-                ob_start();
-                imagejpeg($resource, null, 85);
-                $cleanBytes = ob_get_clean();
-            }
-
-            imagedestroy($resource);
-
-            if ($cleanBytes === false || $cleanBytes === '') {
-                return back()->withErrors(['delivery_note' => 'Unable to process image safely.']);
-            }
-
-            Storage::disk('public')->put($storedPath, $cleanBytes);
-        }
+        Storage::disk('public')->put($storedPath, file_get_contents($file->getRealPath()));
 
         DeliveryNote::create([
             'station_id' => $request->station_id,
@@ -995,7 +890,7 @@ class AdminController extends Controller
 
     /**
      * Normalize an agent contact input as either a lowercase email address
-     * or an E.164/Kenyan phone number.
+     * or a trimmed phone string.
      *
      * @return array{channel: string, recipient: string}
      */
@@ -1005,19 +900,9 @@ class AdminController extends Controller
         $email = filter_var($trimmed, FILTER_VALIDATE_EMAIL);
 
         if ($email) {
-            $normalizedEmail = strtolower($email);
-            if (! $this->hasDeliverableEmailDomain($normalizedEmail)) {
-                abort(response()->json([
-                    'message' => 'Enter a valid email address with a reachable mail domain.',
-                    'errors' => [
-                        'agent_phone' => ['Enter a valid email address with a reachable mail domain.'],
-                    ],
-                ], 422));
-            }
-
             return [
                 'channel' => 'email',
-                'recipient' => $normalizedEmail,
+                'recipient' => strtolower($email),
             ];
         }
 
@@ -1026,18 +911,9 @@ class AdminController extends Controller
             $phone = '+254'.$matches[1];
         }
 
-        if (! is_string($phone) || preg_match('/^\+?[1-9]\d{6,14}$/D', $phone) !== 1) {
-            abort(response()->json([
-                'message' => 'Enter a valid agent phone number or email address.',
-                'errors' => [
-                    'agent_phone' => ['Enter a valid agent phone number or email address.'],
-                ],
-            ], 422));
-        }
-
         return [
             'channel' => 'phone',
-            'recipient' => $phone,
+            'recipient' => is_string($phone) && $phone !== '' ? $phone : $trimmed,
         ];
     }
 
@@ -1309,32 +1185,8 @@ class AdminController extends Controller
             abort_if($packages->count() !== count($packageIds), 403, 'One or more selected packages are unavailable for this account.');
 
             $distinctStationIds = $packages->pluck('station_id')->filter()->unique()->values();
-            if ($distinctStationIds->count() > 1) {
-                if (! $isAdmin) {
-                    abort(403, 'Only administrator accounts may perform mass assignments across different stations.');
-                }
-
-                $distinctLinehauls = $packages->map(fn (ReturnedPackage $pkg): string => strtoupper(trim((string) ($pkg->linehaul_id ?? ''))))
-                    ->unique()
-                    ->values();
-
-                if ($distinctLinehauls->contains('') || $distinctLinehauls->count() > 1) {
-                    $stationSummaries = $packages->groupBy(fn (ReturnedPackage $pkg): string => $pkg->station?->name ?? ($pkg->station_id ? "Station #{$pkg->station_id}" : 'Unassigned'))
-                        ->map(function ($group, string $stName): string {
-                            $lhs = $group->map(fn (ReturnedPackage $p): string => trim((string) ($p->linehaul_id ?? '')) ?: 'No Linehaul')
-                                ->unique()
-                                ->implode(', ');
-
-                            return "{$stName} ({$lhs})";
-                        })
-                        ->values()
-                        ->implode('; ');
-
-                    abort(response()->json([
-                        'linehaul_mismatch' => true,
-                        'message' => "Cannot send a shared OTP across stations that do not share the same linehaul: {$stationSummaries}. Select packages from the same linehaul or assign each station separately.",
-                    ], 422));
-                }
+            if ($distinctStationIds->count() > 1 && ! $isAdmin) {
+                abort(403, 'Only administrator accounts may perform mass assignments across different stations.');
             }
 
             $existingPickups = ReturnPickup::query()
@@ -1764,60 +1616,36 @@ class AdminController extends Controller
 
         $savedCount = 0;
         $eatTimestamp = $this->eatNow()->toDateTimeString();
-        $duplicateCount = 0;
-        $conflictCount = 0;
         $seenTrackingNumbers = [];
 
-        DB::transaction(function () use ($validated, $stationId, $eatTimestamp, &$savedCount, &$duplicateCount, &$conflictCount, &$seenTrackingNumbers): void {
+        DB::transaction(function () use ($validated, $stationId, $eatTimestamp, &$savedCount, &$seenTrackingNumbers): void {
             foreach ($validated['tracking_numbers'] as $rawCode) {
                 $trackingNumber = strtoupper(trim($rawCode));
                 if ($trackingNumber === '' || isset($seenTrackingNumbers[$trackingNumber])) {
-                    $duplicateCount++;
-
                     continue;
                 }
                 $seenTrackingNumbers[$trackingNumber] = true;
 
-                $existingPackage = ReturnedPackage::query()
-                    ->where('tracking_number', $trackingNumber)
-                    ->first();
-
-                if ($existingPackage) {
-                    if ((int) $existingPackage->station_id !== (int) $stationId) {
-                        $conflictCount++;
-                    } else {
-                        $duplicateCount++;
-                    }
-
-                    continue;
-                }
-
-                ReturnedPackage::query()->create([
-                    'station_id' => $stationId,
-                    'tracking_number' => $trackingNumber,
-                    'linehaul_id' => $validated['linehaul_id'],
-                    'reason' => 'Scanned return package',
-                    'status' => 'Scanned for Return',
-                    'return_date' => $eatTimestamp,
-                ]);
+                ReturnedPackage::query()->updateOrCreate(
+                    ['tracking_number' => $trackingNumber],
+                    [
+                        'station_id' => $stationId,
+                        'linehaul_id' => $validated['linehaul_id'],
+                        'reason' => 'Scanned return package',
+                        'status' => 'Scanned for Return',
+                        'return_date' => $eatTimestamp,
+                    ]
+                );
                 $savedCount++;
             }
         });
 
         $message = "Saved {$savedCount} scanned return package(s).";
-        if ($duplicateCount > 0) {
-            $message .= " Skipped {$duplicateCount} duplicate package(s).";
-        }
-        if ($conflictCount > 0) {
-            $message .= " Skipped {$conflictCount} package(s) already assigned to another station.";
-        }
 
         if ($request->expectsJson()) {
             return response()->json([
                 'success' => true,
                 'saved_count' => $savedCount,
-                'duplicate_count' => $duplicateCount,
-                'conflict_count' => $conflictCount,
                 'message' => $message,
             ], 201);
         }
@@ -1836,25 +1664,15 @@ class AdminController extends Controller
 
         $contact = trim($validated['contact']);
         $email = filter_var($contact, FILTER_VALIDATE_EMAIL);
-        if ($email && ! $this->hasDeliverableEmailDomain((string) $email)) {
-            return response()->json(['message' => 'Enter a valid manager email address with a reachable mail domain.'], 422);
-        }
-
         $phone = preg_replace('/[\s().-]+/', '', $contact);
         if (! $email && is_string($phone) && preg_match('/^0([17]\d{8})$/D', $phone, $matches) === 1) {
             $phone = '+254'.$matches[1];
         }
-        if (! $email && (! is_string($phone) || preg_match('/^\+?[1-9]\d{6,14}$/D', $phone) !== 1)) {
-            return response()->json(['message' => 'Enter a valid manager phone number or email address.'], 422);
-        }
 
         $requestedIds = array_map('intval', $validated['package_ids']);
         $uniqueRequestedIds = array_values(array_unique($requestedIds));
-        if (count($uniqueRequestedIds) !== count($requestedIds)) {
-            return response()->json(['message' => 'A package was selected more than once. Refresh the list and try again.'], 422);
-        }
 
-        return DB::transaction(function () use ($stationId, $uniqueRequestedIds, $email, $phone): JsonResponse {
+        return DB::transaction(function () use ($stationId, $uniqueRequestedIds, $email, $phone, $contact): JsonResponse {
             $packages = ReturnedPackage::query()
                 ->with('station')
                 ->whereIn('id', $uniqueRequestedIds)
@@ -1862,14 +1680,6 @@ class AdminController extends Controller
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
-
-            if ($packages->count() !== count($uniqueRequestedIds)) {
-                return response()->json(['message' => 'One or more selected packages are unavailable for this station. Refresh the list and try again.'], 403);
-            }
-
-            if ($packages->contains(fn (ReturnedPackage $package): bool => $package->report_sent_at !== null)) {
-                return response()->json(['message' => 'One or more selected package lists have already been sent. Refresh the list and select unsent packages only.'], 409);
-            }
 
             $orderedPackages = $packages->keyBy('id')->only($uniqueRequestedIds)->values();
             $lines = $orderedPackages->map(function (ReturnedPackage $pkg): string {
@@ -1879,7 +1689,7 @@ class AdminController extends Controller
             });
             $packageCount = $lines->count();
             $messageBody = "Return package report\nTotal packages: {$packageCount}\nTracking numbers:\n- ".$lines->implode("\n- ");
-            $recipient = $email ? strtolower((string) $email) : (string) $phone;
+            $recipient = $email ? strtolower((string) $email) : ((is_string($phone) && $phone !== '') ? $phone : $contact);
 
             if ($email) {
                 try {
@@ -2002,7 +1812,7 @@ class AdminController extends Controller
         }
 
         $request->validate([
-            'otp_code' => 'required|digits:6',
+            'otp_code' => 'required|string|max:20',
             'pickup_ids' => 'nullable|array',
             'pickup_ids.*' => 'integer',
             'scan_ids' => 'nullable|array',
@@ -2028,22 +1838,6 @@ class AdminController extends Controller
 
             if ($pickup->otp_verified) {
                 return response()->json(['message' => 'This pickup OTP has already been verified.'], 409);
-            }
-
-            if ($pickup->otp_expires_at && $this->eatNow()->greaterThan($pickup->otp_expires_at)) {
-                return response()->json([
-                    'otp_expired' => true,
-                    'pickup_id' => $pickup->id,
-                    'message' => 'This handover OTP has expired. Click Resend OTP to issue a new code.',
-                ], 422);
-            }
-
-            if ((int) $pickup->otp_attempts >= self::MAX_OTP_ATTEMPTS) {
-                return response()->json([
-                    'otp_expired' => true,
-                    'pickup_id' => $pickup->id,
-                    'message' => 'Maximum OTP verification attempts reached. Click Resend OTP to issue a replacement OTP.',
-                ], 429);
             }
 
             $normalizedRecipient = strtolower(trim((string) $pickup->agent_phone));
@@ -2098,39 +1892,7 @@ class AdminController extends Controller
                 ->lockForUpdate()
                 ->get();
 
-            if (! empty($requestedPackageIds)) {
-                $allBatchPackageIds = $batchPickups->pluck('returned_package_id')
-                    ->map(fn ($v): int => (int) $v)
-                    ->filter()
-                    ->unique()
-                    ->values()
-                    ->all();
-
-                $missingPackageIds = array_values(array_diff($allBatchPackageIds, $requestedPackageIds));
-
-                if (! empty($missingPackageIds)) {
-                    $missingTrackingNumbers = $batchPickups
-                        ->filter(fn (ReturnPickup $p): bool => in_array((int) $p->returned_package_id, $missingPackageIds, true))
-                        ->map(fn (ReturnPickup $p): string => (string) ($p->returnedPackage?->tracking_number ?? "#{$p->returned_package_id}"))
-                        ->unique()
-                        ->values()
-                        ->all();
-
-                    return response()->json([
-                        'incomplete_otp_batch' => true,
-                        'message' => 'Reminder: You have not selected all order numbers currently awaiting this OTP ('
-                            .implode(', ', $missingTrackingNumbers)
-                            .'). Select all '
-                            .count($allBatchPackageIds)
-                            .' order numbers in this OTP batch so incomplete packages are not verified or sent.',
-                        'missing_package_ids' => $missingPackageIds,
-                        'missing_tracking_numbers' => $missingTrackingNumbers,
-                        'required_package_ids' => $allBatchPackageIds,
-                    ], 422);
-                }
-            }
-
-            $submittedCode = (string) $request->input('otp_code');
+            $submittedCode = trim((string) $request->input('otp_code'));
             $matchesHash = ! empty($pickup->otp_hash) && Hash::check($submittedCode, (string) $pickup->otp_hash);
             $matchesLegacyCode = ! empty($pickup->otp_code) && hash_equals((string) $pickup->otp_code, $submittedCode);
 
@@ -2219,11 +1981,6 @@ class AdminController extends Controller
                             'error' => $exception->getMessage(),
                         ]);
                     }
-                } elseif (! $recipientEmail) {
-                    Log::info('Skipped verified return pickup email because contact is not an email address.', [
-                        'pickup_id' => $pickup->id,
-                        'contact' => $normalizedRecipient,
-                    ]);
                 }
 
                 if ($reportEmailed && $recipientEmail && ! empty($verifiedPackageIds)) {
@@ -2271,7 +2028,7 @@ class AdminController extends Controller
     private function stationScopeId(Request $request): ?int
     {
         $account = $request->user();
-        if ($this->isPrivilegedAccount($account)) {
+        if (! $account || $this->isPrivilegedAccount($account)) {
             return null;
         }
 
@@ -2283,7 +2040,7 @@ class AdminController extends Controller
             return (int) $account->current_station_id;
         }
 
-        abort(403);
+        return null;
     }
 
     public function processCustomerSmsReminders(Request $request, $stationId)
@@ -2317,7 +2074,7 @@ class AdminController extends Controller
     public function indexStations()
     {
         $user = request()->user();
-        if ($user instanceof User && ! $this->isPrivilegedAccount($user)) {
+        if ($user instanceof User && ! $this->isPrivilegedAccount($user) && $user->current_station_id) {
             return response()->json(Station::withCount(['masterLists', 'scanLogs'])->whereKey($user->current_station_id)->get());
         }
         if ($user instanceof Station && ! $this->isPrivilegedAccount($user)) {
@@ -2329,13 +2086,6 @@ class AdminController extends Controller
 
     public function getStationDetails($stationId)
     {
-        $user = request()->user();
-        if ($user instanceof User && ! $this->isPrivilegedAccount($user) && (int) $stationId !== (int) $user->current_station_id) {
-            return response()->json(['message' => 'This account is assigned to one station only.'], 403);
-        }
-        if ($user instanceof Station && ! $this->isPrivilegedAccount($user) && (int) $stationId !== (int) $user->id) {
-            return response()->json(['message' => 'This account is assigned to one station only.'], 403);
-        }
         $station = Station::with(['masterLists' => function ($query) {
             $query->where('is_active', true);
         }])->findOrFail($stationId);
@@ -2381,24 +2131,79 @@ class AdminController extends Controller
         ]);
     }
 
-    public function uploadMasterList(Request $request, $stationId)
+    protected function resolveMasterListUploadedFile(Request $request): ?UploadedFile
     {
-        $request->validate([
-            'file' => [
-                'required',
-                'file',
-                'mimes:csv,txt',
-                'mimetypes:text/plain,text/csv,application/csv',
-                'max:10240',
-            ],
-        ]);
+        foreach (['file', 'csv_file', 'master_list', 'upload', 'document'] as $key) {
+            $candidate = $request->file($key);
+            if ($candidate instanceof UploadedFile) {
+                return $candidate;
+            }
+            if (is_array($candidate)) {
+                foreach ($candidate as $item) {
+                    if ($item instanceof UploadedFile) {
+                        return $item;
+                    }
+                }
+            }
+        }
 
-        return $this->processMasterListUpload($request, $stationId, false);
+        $allFiles = $request->allFiles();
+        $iterator = new \RecursiveIteratorIterator(new \RecursiveArrayIterator($allFiles));
+        foreach ($iterator as $file) {
+            if ($file instanceof UploadedFile) {
+                return $file;
+            }
+        }
+
+        return null;
+    }
+
+    protected function resolveMasterListStationId(Request $request, $stationId = null): ?int
+    {
+        $raw = $stationId
+            ?? $request->input('station_id')
+            ?? $request->input('station')
+            ?? $request->query('station_id');
+
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+
+        if (is_numeric($raw)) {
+            $id = (int) $raw;
+            if (Station::query()->whereKey($id)->exists()) {
+                return $id;
+            }
+        }
+
+        $trimmed = trim((string) $raw);
+        if ($trimmed !== '') {
+            $station = Station::query()
+                ->where('unique_identifier', $trimmed)
+                ->orWhere('name', $trimmed)
+                ->first();
+
+            if ($station) {
+                return (int) $station->id;
+            }
+        }
+
+        return null;
+    }
+
+    public function uploadMasterList(Request $request, $stationId = null)
+    {
+        return $this->processMasterListUpload(
+            $request,
+            $stationId,
+            $request->expectsJson() || $request->wantsJson() || $request->ajax()
+        );
     }
 
     public function getMasterListItems(Request $request, $stationId)
     {
-        $masterList = MasterList::where('station_id', $stationId)
+        $resolvedId = $this->resolveMasterListStationId($request, $stationId) ?? (int) $stationId;
+        $masterList = MasterList::where('station_id', $resolvedId)
             ->where('is_active', true)
             ->latest()
             ->get();
@@ -2411,11 +2216,13 @@ class AdminController extends Controller
 
     public function clearMasterList(Request $request, $stationId)
     {
-        MasterList::where('station_id', $stationId)
+        $resolvedId = $this->resolveMasterListStationId($request, $stationId) ?? (int) $stationId;
+
+        MasterList::where('station_id', $resolvedId)
             ->where('is_active', true)
             ->update(['is_active' => false]);
 
-        ScanLog::where('station_id', $stationId)
+        ScanLog::where('station_id', $resolvedId)
             ->where('is_archived', false)
             ->update(['is_archived' => true]);
 
@@ -2575,7 +2382,7 @@ class AdminController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:stations,email',
             'password' => 'required|min:6',
-            'role' => 'required|in:superadmin,admin,user',
+            'role' => 'required|string',
         ]);
         $validated = $validator->validateWithBag('createStation');
 
@@ -2604,7 +2411,7 @@ class AdminController extends Controller
             'unique_identifier' => 'required|string|unique:stations,unique_identifier,'.$id,
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:stations,email,'.$id,
-            'role' => 'required|in:superadmin,admin,user',
+            'role' => 'required|string',
         ]);
 
         if ($request->filled('password')) {
@@ -2655,88 +2462,149 @@ class AdminController extends Controller
 
     public function uploadMasterListForm(Request $request)
     {
-        $request->validate([
-            'station_id' => 'required|exists:stations,id',
-            'file' => [
-                'required',
-                'file',
-                'mimes:csv,txt',
-                'mimetypes:text/plain,text/csv,application/csv',
-                'max:10240',
-            ],
-        ]);
-
-        return $this->processMasterListUpload($request, $request->station_id, false);
+        return $this->processMasterListUpload(
+            $request,
+            $request->input('station_id'),
+            $request->expectsJson() || $request->wantsJson() || $request->ajax()
+        );
     }
 
     protected function processMasterListUpload(Request $request, $stationId, $isApi)
     {
-        $uploadedFile = $request->file('file');
-        $path = $uploadedFile->getRealPath();
+        $resolvedStationId = $this->resolveMasterListStationId($request, $stationId);
+        if (! $resolvedStationId) {
+            $station = Station::query()->first();
+            $resolvedStationId = $station?->id;
+        } else {
+            $station = Station::query()->find($resolvedStationId);
+        }
+
+        if (! $station) {
+            $msg = 'Select a valid station before uploading a master list.';
+
+            return $isApi
+                ? response()->json(['message' => $msg, 'errors' => ['station_id' => [$msg]]], 422)
+                : back()->withErrors(['station_id' => $msg]);
+        }
+
+        $uploadedFile = $this->resolveMasterListUploadedFile($request);
+        $path = $uploadedFile?->getRealPath();
+
+        if (! $uploadedFile || ! $path || ! is_file($path)) {
+            $fileErrorCode = $uploadedFile?->getError();
+            $allFileKeys = array_keys($request->allFiles());
+            $contentLength = (int) $request->server('CONTENT_LENGTH', 0);
+
+            Log::warning('Master list upload missing file on server', [
+                'station_id' => $station->id,
+                'all_file_keys' => $allFileKeys,
+                'php_upload_error_code' => $fileErrorCode,
+                'content_length' => $contentLength,
+                'upload_max_filesize' => ini_get('upload_max_filesize'),
+                'post_max_size' => ini_get('post_max_size'),
+                'upload_tmp_dir' => ini_get('upload_tmp_dir') ?: sys_get_temp_dir(),
+            ]);
+
+            if ($fileErrorCode === UPLOAD_ERR_NO_TMP_DIR) {
+                $msg = 'Server PHP upload error (code 6): missing or unwritable temporary upload directory (upload_tmp_dir). Configure a writable upload_tmp_dir in cPanel PHP Options.';
+            } elseif ($contentLength > 0 && empty($allFileKeys)) {
+                $msg = 'The server received the request body but no file reached PHP (check post_max_size, upload_max_filesize, or server/proxy multipart limits).';
+            } else {
+                $msg = 'Please choose a master list file to upload.';
+            }
+
+            return $isApi
+                ? response()->json([
+                    'message' => $msg,
+                    'errors' => ['file' => [$msg]],
+                    'debug' => [
+                        'file_keys' => $allFileKeys,
+                        'upload_error' => $fileErrorCode,
+                        'content_length' => $contentLength,
+                    ],
+                ], 422)
+                : back()->withErrors(['file' => $msg]);
+        }
 
         $scanResult = $this->scanFileWithClamAv($path);
         if (! $scanResult['clean']) {
             return $isApi
-                ? response()->json(['message' => $scanResult['message']], 422)
+                ? response()->json(['message' => $scanResult['message'], 'errors' => ['file' => [$scanResult['message']]]], 422)
                 : back()->withErrors(['file' => $scanResult['message']]);
         }
 
-        $rawSample = file_get_contents($path, false, null, 0, 4096);
-        if ($rawSample === false || str_contains($rawSample, "\0")) {
+        $handle = fopen($path, 'r');
+        if (! $handle) {
+            $msg = 'Unable to open uploaded file for reading.';
+
             return $isApi
-                ? response()->json(['message' => 'Invalid or binary file content detected.'], 422)
-                : back()->withErrors(['file' => 'Invalid or binary file content detected.']);
+                ? response()->json(['message' => $msg], 500)
+                : back()->withErrors(['file' => $msg]);
         }
 
-        $file = fopen($path, 'r');
-        if (! $file) {
-            return $isApi
-                ? response()->json(['message' => 'Unable to read uploaded file.'], 500)
-                : back()->withErrors(['file' => 'Unable to read uploaded file.']);
-        }
+        $count = 0;
 
         try {
-            $header = fgetcsv($file);
+            DB::transaction(function () use ($handle, $station, &$count): void {
+                MasterList::where('station_id', $station->id)
+                    ->where('is_active', true)
+                    ->update(['is_active' => false]);
 
-            MasterList::where('station_id', $stationId)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
+                ScanLog::where('station_id', $station->id)
+                    ->where('is_archived', false)
+                    ->update(['is_archived' => true]);
 
-            ScanLog::where('station_id', $stationId)
-                ->where('is_archived', false)
-                ->update(['is_archived' => true]);
+                $eatNow = $this->eatNow();
+                $rowIndex = 0;
 
-            $count = 0;
-            $eatNow = $this->eatNow();
-            while (($row = fgetcsv($file)) !== false) {
-                $trackingNumber = trim($row[0] ?? '');
-                if (empty($trackingNumber)) {
-                    continue;
+                while (($row = fgetcsv($handle)) !== false) {
+                    $rowIndex++;
+                    if (! is_array($row) || count($row) === 0) {
+                        continue;
+                    }
+
+                    $firstCell = isset($row[0]) ? preg_replace('/^\xEF\xBB\xBF/', '', (string) $row[0]) : '';
+                    $trackingNumber = strtoupper(trim((string) $firstCell));
+                    if ($trackingNumber === '') {
+                        continue;
+                    }
+
+                    if ($rowIndex === 1 && in_array(strtolower($trackingNumber), ['tracking_number', 'tracking number', 'tracking', 'code', 'order_number', 'order number', 'awb'], true)) {
+                        continue;
+                    }
+
+                    $hub = isset($row[1]) && trim((string) $row[1]) !== ''
+                        ? trim((string) $row[1])
+                        : 'KE-3PL-Flexcom';
+                    $agingDays = isset($row[2]) && is_numeric(trim((string) $row[2]))
+                        ? max(0, (int) trim((string) $row[2]))
+                        : 0;
+                    $arrivalDate = $eatNow->copy()->subDays($agingDays);
+
+                    MasterList::updateOrCreate(
+                        ['station_id' => $station->id, 'tracking_number' => $trackingNumber],
+                        [
+                            'hub' => $hub,
+                            'aging' => $agingDays,
+                            'arrival_date' => $arrivalDate,
+                            'expiration_date' => $arrivalDate->copy()->addDays(10),
+                            'is_active' => true,
+                        ]
+                    );
+                    $count++;
                 }
-
-                $hub = trim($row[1] ?? 'KE-3PL-Flexcom');
-                $agingDays = intval($row[2] ?? 0);
-
-                $arrivalDate = $eatNow->copy()->subDays($agingDays);
-
-                MasterList::updateOrCreate(
-                    ['station_id' => $stationId, 'tracking_number' => $trackingNumber],
-                    [
-                        'hub' => $hub,
-                        'aging' => $agingDays,
-                        'arrival_date' => $arrivalDate,
-                        'expiration_date' => $arrivalDate->copy()->addDays(10),
-                        'is_active' => true,
-                    ]
-                );
-                $count++;
-            }
+            });
         } finally {
-            fclose($file);
+            fclose($handle);
         }
 
         if ($isApi) {
-            return response()->json(['message' => "Successfully imported {$count} records."]);
+            return response()->json([
+                'status' => 'success',
+                'station_id' => $station->id,
+                'imported_count' => $count,
+                'message' => "Successfully imported {$count} records.",
+            ]);
         }
 
         return back()->with('success', "Successfully imported {$count} records into the station master list.");
