@@ -317,12 +317,32 @@ class PasswordlessAuthController extends Controller
 
     public function logout(Request $request)
     {
-        Auth::logout();
+        $request->session()->forget([
+            'pending_login_email',
+            'login_expires_at',
+            'station_id',
+            'station_name',
+            'security_blocked_email',
+        ]);
+
+        Auth::guard('web')->logout();
         Auth::guard('station')->logout();
+        Auth::logout();
+
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect('/login')->with('success', 'You have been successfully signed out.');
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'You have been successfully signed out.',
+                'redirect' => route('login'),
+            ]);
+        }
+
+        return redirect()
+            ->route('login')
+            ->with('success', 'You have been successfully signed out.');
     }
 
     /**
