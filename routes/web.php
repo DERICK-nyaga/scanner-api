@@ -5,8 +5,10 @@ use App\Http\Controllers\Api\SmsCampaignApiController;
 use App\Http\Controllers\Auth\PasswordlessAuthController;
 use App\Http\Controllers\IncomingPackageController;
 use App\Http\Controllers\InviteAccessController;
+use App\Http\Controllers\JumiaPayPostController;
 use App\Http\Controllers\LinehaulDispatchController;
 use App\Http\Controllers\SmsConsoleController;
+use App\Http\Controllers\StationPaymentBreakdownController;
 use App\Models\IncomingPackage;
 use App\Models\LinehaulDispatch;
 use App\Models\PublishedAuditLog;
@@ -92,13 +94,19 @@ Route::middleware('workspace')->group(function () {
     Route::get('/returns/poll', [AdminController::class, 'pollReturnPackages'])->name('admin.returns.poll');
     Route::get('/delivery-notes', [AdminController::class, 'indexDeliveryNotes'])->name('operations.delivery-notes.index');
     Route::post('/delivery-notes', [AdminController::class, 'storeDeliveryNote'])->name('operations.delivery-notes.store');
+
+    // Station Invoices (Upload & History)
+    Route::view('/invoices', 'invoices.upload')->name('invoice.upload');
+
+    // Station Payment Breakdowns (CSV / PDF / Image Upload & Column Mapping)
+    Route::get('/station-payments', [StationPaymentBreakdownController::class, 'page'])->name('station.payments.index');
 });
 
 // 2. CONSOLIDATED ADMIN WEB INTERFACE ROUTES (/admin)
 Route::prefix('admin')->middleware(['workspace', 'administrator'])->group(function () {
     Route::get('/dashboard', [AdminController::class, 'dashboard'])->name('admin.dashboard');
 
-    // Web-prefixed JSON & CSV aliases for Discrepancy Report (prevents SPA/fallback HTML issues)
+    // Web-prefixed JSON & CSV aliases for Discrepancy Report
     Route::get('/stations/{stationId}/discrepancy-report/preview', [AdminController::class, 'previewDiscrepancyReport'])
         ->name('admin.stations.discrepancy-report.preview');
     Route::post('/stations/{stationId}/discrepancy-report/send', [AdminController::class, 'sendDiscrepancyReport'])
@@ -170,6 +178,7 @@ Route::prefix('sms-console/api')->middleware(['workspace', 'administrator'])->na
 
     Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist'])->name('campaigns.masterlist');
     Route::post('/campaigns/{campaign}/send', [SmsCampaignApiController::class, 'sendBatches'])->name('campaigns.send');
+    Route::post('/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed'])->name('campaigns.retry-failed');
     Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit'])->name('campaigns.audit');
     Route::get('/campaigns/{campaign}/contacts', [SmsCampaignApiController::class, 'contacts'])->name('campaigns.contacts');
     Route::delete('/campaigns/{campaign}/contacts/{contact}', [SmsCampaignApiController::class, 'destroyContact'])->name('campaigns.contacts.destroy');
@@ -213,6 +222,14 @@ Route::middleware(['workspace', 'administrator'])->group(function () {
 Route::get('/app/{any?}', function () {
     return view('dashboard.index');
 })->where('any', '.*')->middleware('workspace')->name('app.main');
+
+Route::prefix('jumiapaypost')->name('jumiapaypost.')->group(function () {
+    Route::get('/', [JumiaPayPostController::class, 'index'])->name('index');
+    Route::get('/packages', [JumiaPayPostController::class, 'list'])->name('list');
+    Route::get('/report-data', [JumiaPayPostController::class, 'reportData'])->name('report-data');
+    Route::post('/upload', [JumiaPayPostController::class, 'uploadMasterlist'])->name('upload');
+    Route::post('/send-report', [JumiaPayPostController::class, 'sendReport'])->name('send-report');
+});
 
 Route::fallback(function (Request $request, UnauthenticatedAccessLimiter $guestAccessLimiter) {
     if ($request->expectsJson() || $request->is('api/*')) {
