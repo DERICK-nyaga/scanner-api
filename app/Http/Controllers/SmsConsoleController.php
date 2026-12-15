@@ -4,33 +4,45 @@ namespace App\Http\Controllers;
 
 use App\Models\SmsCampaign;
 use App\Models\SmsMessageTemplate;
+use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 class SmsConsoleController extends Controller
 {
-    public function index(): View
+    public function index(Request $request): View
     {
-        $templates = SmsMessageTemplate::orderByDesc('is_default')->orderBy('name')->get();
-        $defaultTemplate = $templates->firstWhere('is_default', true) ?? $templates->first();
+        $campaign = SmsCampaign::query()->latest('id')->first();
 
-        $campaign = SmsCampaign::latest()->first();
+        if (! $campaign) {
+            $defaultTemplate = SmsMessageTemplate::query()
+                ->orderByDesc('is_default')
+                ->orderBy('id')
+                ->first();
 
-        if (!$campaign) {
             $campaign = SmsCampaign::create([
-                'title' => 'Customer Pickup Notification',
+                'title' => 'Pickup SMS Campaign',
                 'sms_message_template_id' => $defaultTemplate?->id,
                 'default_message' => $defaultTemplate?->body ?? '',
                 'batch_size' => 25,
                 'status' => 'draft',
-            ]);
-        } elseif (blank($campaign->default_message) && $defaultTemplate) {
-            $campaign->update([
-                'sms_message_template_id' => $defaultTemplate->id,
-                'default_message' => $defaultTemplate->body,
+                'total_extracted' => 0,
+                'total_eligible' => 0,
+                'total_excluded' => 0,
+                'total_sent' => 0,
+                'total_failed' => 0,
             ]);
         }
 
-        $contacts = $campaign->contacts()->latest('id')->take(100)->get();
+        $contacts = $campaign->contacts()
+            ->where('is_archived', false)
+            ->latest('id')
+            ->limit(50)
+            ->get();
+
+        $templates = SmsMessageTemplate::query()
+            ->orderByDesc('is_default')
+            ->orderBy('name')
+            ->get();
 
         return view('sms.console', compact('campaign', 'contacts', 'templates'));
     }
