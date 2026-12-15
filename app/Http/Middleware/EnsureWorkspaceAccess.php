@@ -48,7 +48,7 @@ class EnsureWorkspaceAccess
 
             Auth::shouldUse(Auth::guard('station')->check() ? 'station' : 'web');
 
-            return $next($request);
+            return $this->withNoStoreHeaders($next($request));
         }
 
         $stationAccount = Auth::guard('station')->user();
@@ -58,21 +58,17 @@ class EnsureWorkspaceAccess
             Auth::shouldUse('station');
             $stationSessionExpiresAt = $request->session()->get('login_expires_at');
             if (! $stationSessionExpiresAt || now()->greaterThanOrEqualTo($stationSessionExpiresAt)) {
-                Auth::guard('station')->logout();
-                $request->session()->invalidate();
-                $request->session()->regenerateToken();
+                $this->clearAuthSession($request, 'station');
 
                 return $this->restricted($request, 'Your five-hour login session has expired. Please request a new login code.', 401);
             }
             if (! $stationAccount->is_active || $stationAccount->revoked_at || ! $stationAccount->access_expires_at || now()->greaterThanOrEqualTo($stationAccount->access_expires_at)) {
-                Auth::guard('station')->logout();
-                $request->session()->invalidate();
-                $request->session()->regenerateToken();
+                $this->clearAuthSession($request, 'station');
 
                 return $this->restricted($request, 'Your station account is inactive or expired. Contact a SuperAdmin to restore access.');
             }
             if (in_array($stationAccount->role, ['admin', 'superadmin'], true)) {
-                return $next($request);
+                return $this->withNoStoreHeaders($next($request));
             }
 
             $requestedStationId = $request->input('station_id')
@@ -82,7 +78,7 @@ class EnsureWorkspaceAccess
                 return $this->restricted($request, 'This station account cannot access another station or its data.');
             }
 
-            return $next($request);
+            return $this->withNoStoreHeaders($next($request));
         }
 
         if (! $user) {
@@ -94,14 +90,14 @@ class EnsureWorkspaceAccess
                     ? response()->json(['message' => $message, 'code' => 'ACCESS_REVOKED'], 403)
                     : redirect()->route('invite.required')->with('status', $message);
 
-                return $this->guestAccessLimiter->withDeviceCookie($response, $request);
+                return $this->withNoStoreHeaders($this->guestAccessLimiter->withDeviceCookie($response, $request));
             }
 
             $response = $request->expectsJson() || $request->is('api/*')
                 ? response()->json(['message' => 'Unauthenticated.'], 401)
                 : redirect()->guest(route('login'));
 
-            return $this->guestAccessLimiter->withDeviceCookie($response, $request);
+            return $this->withNoStoreHeaders($this->guestAccessLimiter->withDeviceCookie($response, $request));
         }
 
         Auth::shouldUse('web');
@@ -110,9 +106,7 @@ class EnsureWorkspaceAccess
         $isSessionExpired = ! $loginExpiresAt || now()->greaterThanOrEqualTo($loginExpiresAt);
 
         if (! $user->is_active || $user->revoked_at || $isExpired || $isSessionExpired) {
-            Auth::guard('web')->logout();
-            $request->session()->invalidate();
-            $request->session()->regenerateToken();
+            $this->clearAuthSession($request, 'web');
 
             return $this->restricted($request, 'Your access or five-hour login session has expired. Contact a SuperAdmin to restore access.');
         }
@@ -126,15 +120,40 @@ class EnsureWorkspaceAccess
             return $this->restricted($request, 'This account cannot access another station or its data.');
         }
 
-        return $next($request);
+        return $this->withNoStoreHeaders($next($request));
+    }
+
+    private function clearAuthSession(Request $request, string $guard): void
+    {
+        Auth::guard($guard)->logout();
+        $request->session()->forget([
+            'pending_login_email',
+            'login_expires_at',
+            'station_id',
+            'station_name',
+            'security_blocked_email',
+        ]);
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
     }
 
     private function restricted(Request $request, string $message, int $status = 403): Response
     {
-        if ($request->expectsJson() || $request->is('api/*')) {
-            return response()->json(['message' => $message, 'code' => 'ACCESS_REVOKED'], $status);
+        $response = $request->expectsJson() || $request->is('api/*')
+            ? response()->json(['message' => $message, 'code' => 'ACCESS_REVOKED'], $status)
+            : redirect()->route('invite.required')->with('status', $message);
+
+        return $this->withNoStoreHeaders($response);
+    }
+
+    private function withNoStoreHeaders(Response $response): Response
+    {
+        if (method_exists($response, 'headers')) {
+            $response->headers->set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0, private');
+            $response->headers->set('Pragma', 'no-cache');
+            $response->headers->set('Expires', 'Sat, 01 Jan 2000 00:00:00 GMT');
         }
 
-        return redirect()->route('invite.required')->with('status', $message);
+        return $response;
     }
 }
