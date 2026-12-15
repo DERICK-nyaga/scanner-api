@@ -4,7 +4,8 @@ use App\Http\Middleware\EnsureActiveUser;
 use App\Http\Middleware\EnsureAdministrator;
 use App\Http\Middleware\EnsureWorkspaceAccess;
 use App\Http\Middleware\LogUserActivity;
-use App\Http\Middleware\SecurityHeadersMiddleware;
+use App\Http\Middleware\PreventBackHistory;
+// use App\Http\Middleware\SecurityHeadersMiddleware;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -28,11 +29,13 @@ return Application::configure(basePath: dirname(__DIR__))
             'log.activity' => LogUserActivity::class,
             'workspace' => EnsureWorkspaceAccess::class,
             'administrator' => EnsureAdministrator::class,
+            'prevent.back' => PreventBackHistory::class,
             // 'security.headers' => SecurityHeadersMiddleware::class,
         ]);
 
         $middleware->web(append: [
             LogUserActivity::class,
+            PreventBackHistory::class,
         ]);
 
         $middleware->api(append: [
