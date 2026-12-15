@@ -8,14 +8,14 @@
     <!-- PAGE HEADER -->
     <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div>
-            <span class="bg-hub-50 text-hub-700 border border-hub-200 text-[10px] font-bold px-2.5 py-1 rounded-md uppercase tracking-wider">Access Management</span>
+            <span style="background-color: #eff6ff; color: #1d4ed8; border-color: #bfdbfe;" class="border text-[10px] font-bold px-2.5 py-1 rounded-md uppercase tracking-wider">Access Management</span>
             <h1 class="text-2xl font-bold text-slate-900 mt-1 flex items-center gap-2">
-                <i class="fa-solid fa-building-shield text-hub-600"></i> Station Management
+                <i class="fa-solid fa-building-shield" style="color: #2563eb;"></i> Station Management
             </h1>
             <p class="text-xs text-slate-500 mt-0.5">Manage station workspaces, accounts, operator permissions, and bulk security configurations.</p>
         </div>
         <div class="flex items-center gap-2.5">
-            <button type="button" onclick="openModal('createStationModal')" class="bg-hub-600 hover:bg-hub-700 text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-sm transition flex items-center gap-2">
+            <button type="button" onclick="openModal('createStationModal')" style="background-color: #2563eb; color: #ffffff;" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2.5 rounded-lg shadow-sm transition flex items-center gap-2 cursor-pointer">
                 <i class="fa-solid fa-plus"></i> Add New Station
             </button>
             <a href="{{ route('admin.dashboard') }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium px-3.5 py-2.5 rounded-lg transition flex items-center gap-2">
@@ -39,28 +39,28 @@
     <!-- BULK SELECTION ACTION BAR -->
     <div id="bulkActionBar" class="hidden bg-slate-900 text-white p-4 rounded-2xl shadow-lg border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 transition-all duration-200">
         <div class="flex items-center gap-3">
-            <span class="bg-hub-600 text-white font-bold text-xs px-2.5 py-1 rounded-lg" id="selectedCountBadge">0</span>
+            <span style="background-color: #2563eb; color: #ffffff;" class="bg-blue-600 text-white font-bold text-xs px-2.5 py-1 rounded-lg" id="selectedCountBadge">0</span>
             <span class="text-xs font-medium text-slate-200">Stations selected for batch operations</span>
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
             <!-- Trigger Mass Edit Modal -->
-            <button type="button" onclick="triggerMassEdit()" class="flex-1 sm:flex-initial bg-hub-600 hover:bg-hub-700 text-white font-semibold text-xs px-4 py-2 rounded-lg transition flex items-center justify-center gap-1.5 shadow-sm">
+            <button type="button" onclick="triggerMassEdit()" style="background-color: #2563eb; color: #ffffff;" class="flex-1 sm:flex-initial bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs px-4 py-2 rounded-lg transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer">
                 <i class="fa-solid fa-sliders"></i> Mass Edit Selected
             </button>
             
             <!-- Quick Action: Disable Manual Input -->
-            <button type="button" onclick="applyMassSetting(true)" class="flex-1 sm:flex-initial bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-xs px-3.5 py-2 rounded-lg transition flex items-center justify-center gap-1.5">
+            <button type="button" onclick="applyMassSetting(true)" class="flex-1 sm:flex-initial bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-xs px-3.5 py-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer">
                 <i class="fa-solid fa-keyboard"></i> Disable Manual Input
             </button>
             
             <!-- Quick Action: Enable Manual Input -->
-            <button type="button" onclick="applyMassSetting(false)" class="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-3.5 py-2 rounded-lg transition flex items-center justify-center gap-1.5">
+            <button type="button" onclick="applyMassSetting(false)" class="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-3.5 py-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer">
                 <i class="fa-solid fa-barcode"></i> Allow Manual Input
             </button>
 
             <!-- Deselect All Button -->
-            <button type="button" onclick="clearAllSelections()" class="text-xs text-slate-400 hover:text-white px-2.5 py-2">
+            <button type="button" onclick="clearAllSelections()" class="text-xs text-slate-400 hover:text-white px-2.5 py-2 cursor-pointer">
                 Clear Selection
             </button>
         </div>
@@ -75,7 +75,7 @@
                 <thead class="bg-slate-50 text-slate-600 font-semibold uppercase tracking-wider border-b border-slate-200">
                     <tr>
                         <th class="p-4 pl-6 w-10">
-                            <input type="checkbox" id="selectAllCheckbox" class="w-4 h-4 text-hub-600 border-slate-300 rounded focus:ring-hub-500 cursor-pointer">
+                            <input type="checkbox" id="selectAllCheckbox" class="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer">
                         </th>
                         <th class="p-4">#</th>
                         <th class="p-4">Station Identifier</th>
@@ -92,7 +92,7 @@
                     @forelse($stations as $station)
                     <tr class="hover:bg-slate-50 transition station-row" data-station-id="{{ $station->id }}">
                         <td class="p-4 pl-6">
-                            <input type="checkbox" class="station-checkbox w-4 h-4 text-hub-600 border-slate-300 rounded focus:ring-hub-500 cursor-pointer" value="{{ $station->id }}">
+                            <input type="checkbox" class="station-checkbox w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer" value="{{ $station->id }}">
                         </td>
                         <td class="p-4 font-mono text-slate-400">#{{ $station->id }}</td>
                         <td class="p-4 font-mono font-bold text-slate-900">{{ $station->unique_identifier }}</td>
@@ -142,7 +142,7 @@
                         <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden text-left">
                             <div class="bg-slate-900 text-white p-5 flex justify-between items-center">
                                 <h3 class="text-sm font-bold flex items-center gap-2">
-                                    <i class="fa-solid fa-pen-to-square text-hub-400"></i> Edit Station Workspace
+                                    <i class="fa-solid fa-pen-to-square text-blue-400"></i> Edit Station Workspace
                                 </h3>
                                 <button type="button" onclick="closeModal('editStationModal{{ $station->id }}')" class="text-slate-400 hover:text-white">
                                     <i class="fa-solid fa-xmark text-base"></i>
@@ -155,23 +155,23 @@
                                 
                                 <div>
                                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Station Identifier</label>
-                                    <input type="text" name="unique_identifier" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" value="{{ $station->unique_identifier }}" required>
+                                    <input type="text" name="unique_identifier" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" value="{{ $station->unique_identifier }}" required>
                                 </div>
                                 <div>
                                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Station Name</label>
-                                    <input type="text" name="name" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" value="{{ $station->name }}" required>
+                                    <input type="text" name="name" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" value="{{ $station->name }}" required>
                                 </div>
                                 <div>
                                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Email</label>
-                                    <input type="email" name="email" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" value="{{ $station->email }}" required>
+                                    <input type="email" name="email" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" value="{{ $station->email }}" required>
                                 </div>
                                 <div>
                                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">New Password (leave blank to keep current)</label>
-                                    <input type="password" name="password" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="••••••••">
+                                    <input type="password" name="password" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" placeholder="••••••••">
                                 </div>
                                 <div>
                                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Role</label>
-                                    <select name="role" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" required>
+                                    <select name="role" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" required>
                                         <option value="user" {{ $station->role === 'user' ? 'selected' : '' }}>User</option>
                                         <option value="admin" {{ $station->role === 'admin' ? 'selected' : '' }}>Admin</option>
                                         <option value="superadmin" {{ $station->role === 'superadmin' ? 'selected' : '' }}>Superadmin</option>
@@ -180,7 +180,7 @@
 
                                 <div class="flex gap-3 pt-2">
                                     <button type="button" onclick="closeModal('editStationModal{{ $station->id }}')" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium py-2.5 rounded-lg text-xs transition">Cancel</button>
-                                    <button type="submit" class="flex-1 bg-hub-600 hover:bg-hub-700 text-white font-medium py-2.5 rounded-lg text-xs shadow-sm transition">Update Station</button>
+                                    <button type="submit" style="background-color: #2563eb; color: #ffffff;" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg text-xs shadow-sm transition">Update Station</button>
                                 </div>
                             </form>
                         </div>
@@ -205,9 +205,9 @@
         <div class="bg-slate-900 text-white p-5 flex justify-between items-center">
             <div>
                 <h3 class="text-sm font-bold flex items-center gap-2">
-                    <i class="fa-solid fa-sliders text-hub-400"></i> Mass Edit Selected Stations
+                    <i class="fa-solid fa-sliders text-blue-400"></i> Mass Edit Selected Stations
                 </h3>
-                <p class="text-[11px] text-slate-400 mt-0.5">Updating <span id="massEditCount" class="font-bold text-hub-300">0</span> stations simultaneously</p>
+                <p class="text-[11px] text-slate-400 mt-0.5">Updating <span id="massEditCount" class="font-bold text-blue-300">0</span> stations simultaneously</p>
             </div>
             <button type="button" onclick="closeModal('massEditModal')" class="text-slate-400 hover:text-white">
                 <i class="fa-solid fa-xmark text-base"></i>
@@ -217,7 +217,7 @@
         <div class="p-6 space-y-4">
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Assign Mass Role</label>
-                <select id="massRole" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white">
+                <select id="massRole" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white">
                     <option value="" selected>-- Leave Unchanged --</option>
                     <option value="user">User</option>
                     <option value="admin">Admin</option>
@@ -227,7 +227,7 @@
 
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Barcode Scanner Restriction</label>
-                <select id="massDisableManual" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white">
+                <select id="massDisableManual" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white">
                     <option value="" selected>-- Leave Unchanged --</option>
                     <option value="1">Disable Manual Type-In (Enforce Physical Barcode Reader)</option>
                     <option value="0">Allow Manual Type-In</option>
@@ -238,7 +238,7 @@
                 <button type="button" onclick="closeModal('massEditModal')" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium py-2.5 rounded-lg text-xs transition">
                     Cancel
                 </button>
-                <button type="button" id="submitMassEditBtn" onclick="submitMassEdit()" class="flex-1 bg-hub-600 hover:bg-hub-700 text-white font-medium py-2.5 rounded-lg text-xs shadow-sm transition flex items-center justify-center gap-2">
+                <button type="button" id="submitMassEditBtn" onclick="submitMassEdit()" style="background-color: #2563eb; color: #ffffff;" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg text-xs shadow-sm transition flex items-center justify-center gap-2">
                     <i class="fa-solid fa-floppy-disk"></i>
                     <span>Apply Batch Updates</span>
                 </button>
@@ -252,7 +252,7 @@
     <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden text-left">
         <div class="bg-slate-900 text-white p-5 flex justify-between items-center">
             <h3 class="text-sm font-bold flex items-center gap-2">
-                <i class="fa-solid fa-circle-plus text-hub-400"></i> Create Station Account
+                <i class="fa-solid fa-circle-plus text-blue-400"></i> Create Station Account
             </h3>
             <button type="button" onclick="closeModal('createStationModal')" class="text-slate-400 hover:text-white">
                 <i class="fa-solid fa-xmark text-base"></i>
@@ -273,23 +273,23 @@
             @endif
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Unique Identifier</label>
-                <input type="text" name="unique_identifier" value="{{ old('unique_identifier') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="KE-3PL-Flexcom Cheptiret-Station" required>
+                <input type="text" name="unique_identifier" value="{{ old('unique_identifier') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" placeholder="KE-3PL-Flexcom Cheptiret-Station" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Station Name</label>
-                <input type="text" name="name" value="{{ old('name') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="Cheptiret Station" required>
+                <input type="text" name="name" value="{{ old('name') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" placeholder="Cheptiret Station" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Email</label>
-                <input type="email" name="email" value="{{ old('email') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="cheptiret@station.com" required>
+                <input type="email" name="email" value="{{ old('email') }}" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" placeholder="cheptiret@station.com" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Password</label>
-                <input type="password" name="password" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" placeholder="••••••••" required>
+                <input type="password" name="password" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" placeholder="••••••••" required>
             </div>
             <div>
                 <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1">Role</label>
-                <select name="role" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-hub-500 bg-white" required>
+                <select name="role" class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 bg-white" required>
                     <option value="admin" @selected(old('role', 'user') === 'admin')>Admin</option>
                     <option value="user" @selected(old('role', 'user') === 'user')>User</option>
                     <option value="superadmin" @selected(old('role', 'user') === 'superadmin')>Superadmin</option>
@@ -298,7 +298,7 @@
 
             <div class="flex gap-3 pt-2">
                 <button type="button" onclick="closeModal('createStationModal')" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium py-2.5 rounded-lg text-xs transition">Cancel</button>
-                <button type="submit" class="flex-1 bg-hub-600 hover:bg-hub-700 text-white font-medium py-2.5 rounded-lg text-xs shadow-sm transition">Save Station</button>
+                <button type="submit" style="background-color: #2563eb; color: #ffffff;" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg text-xs shadow-sm transition">Save Station</button>
             </div>
         </form>
     </div>
