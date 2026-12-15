@@ -520,6 +520,15 @@
         };
         let currentAuditState = null;
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
         function getCampaignKey() {
             return currentCampaignState?.public_id || initialCampaignKey;
         }
@@ -620,9 +629,11 @@
 
             const items = json.data;
             templateSelect.innerHTML = '<option value="">-- Custom / Unsaved Message --</option>' + items.map(t => {
-                const escapedName = String(t.name).replace(/"/g, '&quot;');
-                const escapedBody = String(t.body).replace(/"/g, '&quot;');
-                return `<option value="${t.id}" data-name="${escapedName}" data-body="${escapedBody}" data-default="${t.is_default ? '1' : '0'}">${t.name}${t.is_default ? ' (Default)' : ''}</option>`;
+                const safeId = escapeHtml(t.id);
+                const safeName = escapeHtml(t.name);
+                const safeBody = escapeHtml(t.body);
+                const defaultLabel = t.is_default ? ' (Default)' : '';
+                return `<option value="${safeId}" data-name="${safeName}" data-body="${safeBody}" data-default="${t.is_default ? '1' : '0'}">${safeName}${defaultLabel}</option>`;
             }).join('');
 
             if (selectId !== null && selectId !== '') {
@@ -739,7 +750,7 @@
             box.innerHTML = `
                 <div class="flex items-center gap-2.5">
                     <span class="h-2 w-2 rounded-full ${isError ? 'bg-rose-500' : 'bg-emerald-500'} shrink-0"></span>
-                    <span>${message}</span>
+                    <span>${escapeHtml(message)}</span>
                 </div>
                 <button type="button" onclick="this.parentElement.classList.add('hidden')" class="text-xs opacity-60 hover:opacity-100 cursor-pointer px-1">✕</button>
             `;
@@ -782,7 +793,7 @@
                 queued: '<span class="h-1.5 w-1.5 rounded-full bg-indigo-500"></span>',
             }[status] || '';
 
-            return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ${classes}">${dot}${status}</span>`;
+            return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ${classes}">${dot}${escapeHtml(status)}</span>`;
         }
 
         function updateStats(data) {
@@ -803,7 +814,7 @@
                 const dotColor = data.status === 'processing'
                     ? 'bg-indigo-500 animate-pulse'
                     : (data.status === 'completed' ? 'bg-emerald-500' : 'bg-amber-500');
-                badge.innerHTML = `<span class="h-2 w-2 rounded-full ${dotColor}"></span>${data.status}`;
+                badge.innerHTML = `<span class="h-2 w-2 rounded-full ${dotColor}"></span>${escapeHtml(data.status)}`;
             }
 
             const isProcessing = data.status === 'processing';
@@ -886,16 +897,16 @@
 
                 return `
                     <tr class="contact-row hover:bg-slate-50/80 transition-colors">
-                        <td class="px-5 py-3.5 font-mono text-xs text-slate-500 whitespace-nowrap">${c.raw_phone ?? ''}</td>
-                        <td class="px-5 py-3.5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">${c.phone ?? '—'}</td>
-                        <td class="px-5 py-3.5 text-xs text-slate-700 max-w-xs truncate" title="${c.notes ?? ''}">${c.notes ?? '—'}</td>
+                        <td class="px-5 py-3.5 font-mono text-xs text-slate-500 whitespace-nowrap">${escapeHtml(c.raw_phone ?? '')}</td>
+                        <td class="px-5 py-3.5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">${escapeHtml(c.phone ?? '—')}</td>
+                        <td class="px-5 py-3.5 text-xs text-slate-700 max-w-xs truncate" title="${escapeHtml(c.notes ?? '')}">${escapeHtml(c.notes ?? '—')}</td>
                         <td class="px-5 py-3.5 whitespace-nowrap">
                             <span class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full ${badgeClass}">
                                 <span class="h-1.5 w-1.5 rounded-full ${dotClass}"></span>
-                                ${c.eligibility_status}
+                                ${escapeHtml(c.eligibility_status)}
                             </span>
                         </td>
-                        <td class="px-5 py-3.5 text-xs ${reasonClass}" title="${reasonText}">${reasonText}</td>
+                        <td class="px-5 py-3.5 text-xs ${reasonClass}" title="${escapeHtml(reasonText)}">${escapeHtml(reasonText)}</td>
                         <td class="px-5 py-3.5 whitespace-nowrap">${getSmsBadgeMarkup(c.sms_status)}</td>
                     </tr>
                 `;
