@@ -40,6 +40,8 @@ function playAudioSignal(type) {
 const OUTBOX_KEY = 'scanner-offline-outbox-v1'
 const MASTER_KEY = 'scanner-master-list-v4'
 const SETTINGS_KEY = 'scanner-settings'
+const SYNC_CHANNEL_NAME = 'pickup-hub-live-sync-v1'
+const SYNC_STORAGE_KEY = 'pickup-hub-sync-pulse'
 
 let savedMaster = []
 try { savedMaster = JSON.parse(localStorage.getItem(MASTER_KEY)) || [] } catch {}
@@ -65,6 +67,86 @@ function getTelemetryHeaders(extra = {}) {
   }
 }
 
+/**
+ * Ask for camera permission and immediately release the stream.
+ * NOTE: some browsers (iOS Safari) need ~300 ms to release the device
+ * before a second getUserMedia call succeeds. We add that delay.
+ */
+async function requestInitialCameraAccess() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error('Camera API is not supported in this browser or context.')
+  }
+
+  let probeStream = null
+  try {
+    probeStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' },
+      audio: false
+    })
+  } catch (err) {
+    if (err && err.name === 'OverconstrainedError') {
+      probeStream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: false
+      })
+    } else {
+      throw err
+    }
+  } finally {
+    if (probeStream) {
+      probeStream.getTracks().forEach(track => track.stop())
+    }
+    await new Promise((r) => setTimeout(r, 350))
+  }
+}
+
+async function listVideoDevices() {
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return []
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    return devices
+      .filter(d => d.kind === 'videoinput')
+      .map((d, idx) => ({
+        deviceId: d.deviceId,
+        label: d.label || `Camera ${idx + 1}`,
+      }))
+  } catch (_) {
+    return []
+  }
+}
+
+async function getRearCameraConfig(preferredDeviceId = '') {
+  if (preferredDeviceId) {
+    return { deviceId: { exact: preferredDeviceId } }
+  }
+
+  const videoDevices = await listVideoDevices()
+  const rearCamera = videoDevices.find(d =>
+    /back|rear|environment|traseira|arrière|rück/i.test(d.label || '')
+  )
+  if (rearCamera && rearCamera.deviceId) {
+    return { deviceId: { exact: rearCamera.deviceId } }
+  }
+
+  return { facingMode: 'environment' }
+}
+
+function getAdaptiveQrbox(viewfinderWidth, viewfinderHeight, isExpanded = false) {
+  const isPortrait = viewfinderHeight > viewfinderWidth
+  const widthRatio = isExpanded ? (isPortrait ? 0.92 : 0.9) : (isPortrait ? 0.9 : 0.88)
+  const heightRatio = isExpanded ? (isPortrait ? 0.6 : 0.75) : (isPortrait ? 0.55 : 0.72)
+  const maxWidth = isExpanded ? 960 : (isPortrait ? 520 : 820)
+  const maxHeight = isExpanded ? 520 : (isPortrait ? 340 : 380)
+
+  const width = Math.min(Math.floor(viewfinderWidth * widthRatio), maxWidth)
+  const height = Math.min(Math.floor(viewfinderHeight * heightRatio), maxHeight)
+
+  return {
+    width: Math.max(width, 240),
+    height: Math.max(height, 160),
+  }
+}
+
 createApp({
   setup() {
     const rows = ref([])
@@ -80,6 +162,13 @@ createApp({
       return selected?.name || selected?.unique_identifier || ''
     })
     const mode = ref(null)
+    const isFullscreenScan = ref(false)
+    const scannerSectionRef = ref(null)
+    const supportsTorch = ref(false)
+    const isTorchOn = ref(false)
+    const availableCameras = ref([])
+    const selectedCameraId = ref('')
+    const scanFlashType = ref('')
     const typed = ref('')
     const lastScan = ref('')
     const sessionCount = ref(0)
@@ -89,12 +178,34 @@ createApp({
     const isSyncing = ref(false)
     const dashboardUrl = window.dashboardUrl || '/dashboard'
     let scanner = null
+    let activeVideoTrack = null
+    let flashTimeout = null
     let lastCode = '', lastTime = 0
     let pollInterval = null
+    let startingCamera = false
+    let isSyncingDetails = false
+    let syncChannel = null
 
-    // Hardware Barcode Scanner Buffers (USB / Bluetooth HID)
     let barcodeBuffer = ''
     let barcodeTimeout = null
+
+    function triggerScanFlash(type) {
+      scanFlashType.value = type
+      if (flashTimeout) clearTimeout(flashTimeout)
+      flashTimeout = setTimeout(() => {
+        scanFlashType.value = ''
+      }, 450)
+    }
+
+    function broadcastSyncEvent(type, payload = {}) {
+      try {
+        const message = { type, payload, ts: Date.now() }
+        if (syncChannel) {
+          syncChannel.postMessage(message)
+        }
+        localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(message))
+      } catch (_) {}
+    }
 
     async function notifyPwaInstall(extra = {}) {
       const standalone = isStandaloneDisplayMode()
@@ -134,14 +245,140 @@ createApp({
       } catch (_) {}
     }
 
+    function resetTorchState() {
+      supportsTorch.value = false
+      isTorchOn.value = false
+      activeVideoTrack = null
+    }
+
+    function detectTorchSupport() {
+      resetTorchState()
+
+      try {
+        const readerEl = document.getElementById('reader')
+        const videoEl = readerEl?.querySelector('video')
+        const stream = videoEl?.srcObject
+        const track = stream && typeof stream.getVideoTracks === 'function'
+          ? stream.getVideoTracks()[0] || null
+          : null
+
+        if (!track || typeof track.getCapabilities !== 'function') return
+
+        const caps = track.getCapabilities()
+        if (caps && caps.torch) {
+          activeVideoTrack = track
+          supportsTorch.value = true
+        }
+      } catch (_) {}
+    }
+
+    async function setTorchState(enabled) {
+      const targetState = Boolean(enabled)
+      if (!activeVideoTrack || !supportsTorch.value || typeof activeVideoTrack.applyConstraints !== 'function') {
+        return false
+      }
+      try {
+        await activeVideoTrack.applyConstraints({
+          advanced: [{ torch: targetState }]
+        })
+        isTorchOn.value = targetState
+        return true
+      } catch (e) {
+        if (!targetState) {
+          isTorchOn.value = false
+        }
+        setStatus('Unable to toggle camera flashlight on this device.', 'error')
+        return false
+      }
+    }
+
+    async function toggleTorch() {
+      if (!supportsTorch.value || !activeVideoTrack) return
+      await setTorchState(!isTorchOn.value)
+    }
+
+    async function refreshCameraDevices() {
+      const devices = await listVideoDevices()
+      availableCameras.value = devices
+      if (devices.length > 0) {
+        const currentExists = devices.some(d => d.deviceId === selectedCameraId.value)
+        if (!currentExists) {
+          const rear = devices.find(d => /back|rear|environment|traseira|arrière|rück/i.test(d.label || ''))
+          selectedCameraId.value = (rear || devices[0]).deviceId
+        }
+      }
+    }
+
+    async function switchCameraSource(newDeviceId) {
+      selectedCameraId.value = newDeviceId
+      if (mode.value === 'camera') {
+        await restartCameraForViewport()
+      }
+    }
+
+    async function restartCameraForViewport() {
+      if (mode.value !== 'camera') return
+      await stopCamera()
+      await nextTick()
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 120)))
+      await startCamera()
+    }
+
+    function handleFullscreenChange() {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement
+      if (!fsEl && isFullscreenScan.value) {
+        isFullscreenScan.value = false
+        restartCameraForViewport()
+      }
+    }
+
+    function handleKeyDown(e) {
+      if (e.key === 'Escape' && isFullscreenScan.value) {
+        exitFullscreenScan()
+      }
+    }
+
+    async function enterFullscreenScan() {
+      isFullscreenScan.value = true
+      const el = scannerSectionRef.value
+      try {
+        if (el && el.requestFullscreen) {
+          await el.requestFullscreen()
+        } else if (el && el.webkitRequestFullscreen) {
+          el.webkitRequestFullscreen()
+        }
+      } catch (_) {}
+      await restartCameraForViewport()
+    }
+
+    async function exitFullscreenScan() {
+      isFullscreenScan.value = false
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen()
+        } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+          document.webkitExitFullscreen()
+        }
+      } catch (_) {}
+      await restartCameraForViewport()
+    }
+
+    async function toggleFullscreenScan() {
+      if (isFullscreenScan.value) {
+        await exitFullscreenScan()
+      } else {
+        await enterFullscreenScan()
+      }
+    }
+
     window.addEventListener('appinstalled', () => {
       notifyPwaInstall({ event: 'appinstalled' })
     })
 
     window.addEventListener('online', () => {
       isOnline.value = true
-      setStatus('Connection re-established. Flushing offline queue...', 'success')
-      flushOutbox()
+      setStatus('Connection re-established. Syncing station manifest and offline queue...', 'success')
+      syncStationState({ forceDetails: true })
       if (isStandaloneDisplayMode()) {
         notifyPwaInstall({ event: 'online_standalone' })
       }
@@ -151,12 +388,10 @@ createApp({
       setStatus('Network offline. Scans will be saved locally and synced when online.', 'error')
     })
 
-    // Handle Hardware Barcode Gun Key Streams
     function handleGlobalBarcodeScan(e) {
       if (mode.value === 'camera' || ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
         return
       }
-
       if (e.key === 'Enter') {
         const codeToProcess = barcodeBuffer.trim()
         if (codeToProcess) {
@@ -171,13 +406,10 @@ createApp({
         clearTimeout(barcodeTimeout)
         return
       }
-
       if (e.key.length === 1) {
         barcodeBuffer += e.key
         clearTimeout(barcodeTimeout)
-        barcodeTimeout = setTimeout(() => {
-          barcodeBuffer = ''
-        }, 120)
+        barcodeTimeout = setTimeout(() => { barcodeBuffer = '' }, 120)
       }
     }
 
@@ -207,7 +439,7 @@ createApp({
             if (exists) {
               await loadStationDetails(currentStationId.value)
               await fetchServerScans()
-              flushOutbox()
+              await flushOutbox()
             } else {
               currentStationId.value = ''
             }
@@ -233,7 +465,6 @@ createApp({
         if (res.ok) {
           const data = await res.json()
           const scanItems = Array.isArray(data) ? data : (data.data || [])
-
           if (scanItems.length === 0) {
             rows.value = []
             clearStationOutbox()
@@ -279,6 +510,7 @@ createApp({
         }
       })
       saveOutbox(outbox)
+      broadcastSyncEvent('scans_updated', { stationId: currentStationId.value })
       if (!navigator.onLine) return
       await flushOutbox()
     }
@@ -313,6 +545,7 @@ createApp({
           }).filter(item => !item.synced)
           saveOutbox(remaining)
           await fetchServerScans()
+          broadcastSyncEvent('scans_updated', { stationId: currentStationId.value })
         }
       } catch (e) {
         console.error('Outbox flush failed', e)
@@ -321,23 +554,99 @@ createApp({
       }
     }
 
+    async function syncStationState({ forceDetails = false } = {}) {
+      if (!currentStationId.value || !navigator.onLine) return
+
+      if (!isSyncingDetails && (forceDetails || !document.hidden)) {
+        isSyncingDetails = true
+        try {
+          await loadStationDetails(currentStationId.value)
+        } finally {
+          isSyncingDetails = false
+        }
+      }
+
+      await fetchServerScans()
+      await flushOutbox()
+    }
+
+    function handleVisibilityOrFocusSync() {
+      if (document.visibilityState === 'visible' && currentStationId.value) {
+        syncStationState({ forceDetails: true })
+      }
+    }
+
+    function handleCrossTabMessage(event) {
+      const msg = event?.data
+      if (!msg || !msg.type) return
+
+      const targetStationId = msg.payload?.stationId
+      const matchesCurrent =
+        !targetStationId ||
+        targetStationId === 'all' ||
+        String(targetStationId) === String(currentStationId.value)
+
+      if (!matchesCurrent) return
+
+      if (
+        msg.type === 'master_list_updated' ||
+        msg.type === 'master_list_cleared' ||
+        msg.type === 'station_settings_updated'
+      ) {
+        syncStationState({ forceDetails: true })
+      } else if (msg.type === 'scans_updated') {
+        fetchServerScans()
+      }
+    }
+
+    function handleStorageSync(event) {
+      if (event.key !== SYNC_STORAGE_KEY || !event.newValue) return
+      try {
+        const parsed = JSON.parse(event.newValue)
+        handleCrossTabMessage({ data: parsed })
+      } catch (_) {}
+    }
+
     onMounted(() => {
       if (isStandaloneDisplayMode()) {
         notifyPwaInstall({ event: 'standalone_launch' })
       }
+      if (typeof BroadcastChannel !== 'undefined') {
+        syncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME)
+        syncChannel.addEventListener('message', handleCrossTabMessage)
+      }
+      window.addEventListener('storage', handleStorageSync)
+      document.addEventListener('visibilitychange', handleVisibilityOrFocusSync)
+      window.addEventListener('focus', handleVisibilityOrFocusSync)
+
       fetchStations()
       window.addEventListener('keydown', handleGlobalBarcodeScan)
+      window.addEventListener('keydown', handleKeyDown)
+      document.addEventListener('fullscreenchange', handleFullscreenChange)
+      document.addEventListener('webkitfullscreenchange', handleFullscreenChange)
       pollInterval = setInterval(() => {
-        if (currentStationId.value) {
-          fetchServerScans()
-          flushOutbox()
+        if (!document.hidden && currentStationId.value) {
+          syncStationState({ forceDetails: true })
         }
       }, 5000)
     })
 
     onUnmounted(() => {
       if (pollInterval) clearInterval(pollInterval)
+      if (flashTimeout) clearTimeout(flashTimeout)
+      if (syncChannel) {
+        syncChannel.removeEventListener('message', handleCrossTabMessage)
+        syncChannel.close()
+        syncChannel = null
+      }
+      window.removeEventListener('storage', handleStorageSync)
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocusSync)
+      window.removeEventListener('focus', handleVisibilityOrFocusSync)
       window.removeEventListener('keydown', handleGlobalBarcodeScan)
+      window.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('fullscreenchange', handleFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange)
+      stopCamera()
     })
 
     async function loadStationDetails(id) {
@@ -349,10 +658,8 @@ createApp({
             const initialAging = Number(m.aging || 0)
             return { ...m, arrival_date: m.arrival_date || new Date(Date.now() - initialAging * 86400000).toISOString() }
           })
-
           masterList.value = freshMaster
           try { localStorage.setItem(MASTER_KEY, JSON.stringify(freshMaster)) } catch {}
-
           if (data.station && typeof data.station.disable_manual !== 'undefined') {
             settings.value.disableManual = Boolean(data.station.disable_manual)
           }
@@ -380,7 +687,7 @@ createApp({
       await recordStationSwitchTelemetry(id)
       await loadStationDetails(id)
       await fetchServerScans()
-      flushOutbox()
+      await flushOutbox()
       setStatus('Switched to station context successfully.', 'success')
     }
 
@@ -453,11 +760,8 @@ createApp({
         const liveAging = computeLiveAging(arrivalAnchor, baseCsvAging)
         const hubValue = matchedMasterItem?.hub || r.hub || 'KE-3PL-Flexcom'
         let expiryStatus = 'normal'
-        if (liveAging >= 8 && liveAging <= 9) {
-          expiryStatus = 'urgent-red'
-        } else if (liveAging >= 10) {
-          expiryStatus = 'expired-return'
-        }
+        if (liveAging >= 8 && liveAging <= 9) expiryStatus = 'urgent-red'
+        else if (liveAging >= 10) expiryStatus = 'expired-return'
         return { ...r, hub: hubValue, aging: liveAging, source: 'physical', matchStatus, expiryStatus }
       })
 
@@ -469,7 +773,6 @@ createApp({
           let expiryStatus = 'normal'
           if (liveAging >= 8 && liveAging <= 9) expiryStatus = 'urgent-red'
           else if (liveAging >= 10) expiryStatus = 'expired-return'
-
           list.push({
             id: 'sys-' + mCode,
             code: mCode,
@@ -491,23 +794,25 @@ createApp({
       if (!currentStationId.value) {
         setStatus('Please select a station from the top dropdown first!', 'error')
         playAudioSignal('error')
+        triggerScanFlash('error')
         return false
       }
       const trimmed = code.trim()
       if (!trimmed) {
         setStatus('Please enter a valid tracking code.', 'error')
         playAudioSignal('error')
+        triggerScanFlash('error')
         return false
       }
       if (scannedCodesMap.value[trimmed.toUpperCase()]) {
         setStatus(`Error: Item "${trimmed}" has already been scanned!`, 'error')
         playAudioSignal('error')
+        triggerScanFlash('error')
         return false
       }
       const matchedMaster = masterList.value.find(m => String(m.tracking_number || m).trim().toUpperCase() === trimmed.toUpperCase())
       const csvAging = matchedMaster?.aging ?? 0
       const arrivalAnchor = matchedMaster?.arrival_date || new Date(Date.now() - csvAging * 86400000).toISOString()
-
       const newRow = {
         id: uid(),
         code: trimmed,
@@ -522,6 +827,7 @@ createApp({
       syncToServer([newRow])
       setStatus(`Saved & Verified: ${trimmed}`, 'success')
       playAudioSignal('success')
+      triggerScanFlash('success')
       return true
     }
 
@@ -542,62 +848,51 @@ createApp({
       mode.value = m
       if (m === 'camera') {
         await nextTick()
-        startCamera()
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 80)))
+        await startCamera()
       }
     }
 
     async function closeMode() {
+      if (isFullscreenScan.value) {
+        await exitFullscreenScan()
+      }
       await stopCamera()
       mode.value = null
       statusMsg.value = { text: '', type: '' }
     }
 
-    // Batch Typing & Logging Function
     function saveTyped() {
       if (settings.value.disableManual) {
         setStatus('Manual typing is currently disabled.', 'error')
         playAudioSignal('error')
         return
       }
-
       const rawInput = typed.value.trim()
-      if (!rawInput) {
-        playAudioSignal('error')
-        return
-      }
-
-      const codes = rawInput
-        .split(/[\n,\s]+/)
-        .map(c => c.trim())
-        .filter(c => c.length > 0)
-
+      if (!rawInput) { playAudioSignal('error'); return }
+      const codes = rawInput.split(/[\n,\s]+/).map(c => c.trim()).filter(c => c.length > 0)
       if (codes.length === 0) {
         setStatus('Please enter valid tracking codes.', 'error')
         playAudioSignal('error')
         return
       }
-
       if (!currentStationId.value) {
         setStatus('Please select a station from the top dropdown first!', 'error')
         playAudioSignal('error')
         return
       }
-
       let addedCount = 0
       let duplicateCount = 0
       const newRowsBatch = []
-
       codes.forEach(code => {
         const trimmed = code.toUpperCase()
         if (scannedCodesMap.value[trimmed] || newRowsBatch.some(r => r.code === trimmed)) {
           duplicateCount++
           return
         }
-
         const matchedMaster = masterList.value.find(m => String(m.tracking_number || m).trim().toUpperCase() === trimmed)
         const csvAging = matchedMaster?.aging ?? 0
         const arrivalAnchor = matchedMaster?.arrival_date || new Date(Date.now() - csvAging * 86400000).toISOString()
-
         newRowsBatch.push({
           id: uid(),
           code: trimmed,
@@ -611,7 +906,6 @@ createApp({
         })
         addedCount++
       })
-
       if (addedCount > 0) {
         syncToServer(newRowsBatch)
         setStatus(`Successfully logged ${addedCount} item(s)${duplicateCount > 0 ? ` (${duplicateCount} duplicate(s) skipped)` : ''}.`, 'success')
@@ -628,10 +922,7 @@ createApp({
         setStatus('Please select a station first.', 'error')
         return
       }
-      const lines = masterInputText.value
-        .split('\n')
-        .map(l => l.trim())
-        .filter(l => l.length > 0)
+      const lines = masterInputText.value.split('\n').map(l => l.trim()).filter(l => l.length > 0)
       masterList.value = lines.map(line => {
         const parts = line.split(',')
         const trNum = parts[0]?.trim() || line
@@ -641,6 +932,7 @@ createApp({
         return { tracking_number: trNum, hub: hubVal, aging: agingVal, arrival_date: arrivalIso }
       })
       masterInputText.value = ''
+      broadcastSyncEvent('master_list_updated', { stationId: currentStationId.value })
       setStatus(`Master list loaded with ${masterList.value.length} items.`, 'success')
       playAudioSignal('success')
     }
@@ -648,33 +940,85 @@ createApp({
     function clearMasterList() {
       if (confirm('Are you sure you want to clear the system master list?')) {
         masterList.value = []
+        broadcastSyncEvent('master_list_cleared', { stationId: currentStationId.value })
         setStatus('Master list cleared.', 'success')
       }
     }
 
     async function startCamera() {
       if (!window.Html5Qrcode) {
-        setStatus('Scanner library missing or blocked', 'error')
+        setStatus('Scanner library missing or blocked. Check CSP / network access to unpkg.com.', 'error')
         return
       }
+      if (startingCamera) return
+      startingCamera = true
       sessionCount.value = 0
-      scanner = new Html5Qrcode('reader')
+      resetTorchState()
+
+      const readerEl = document.getElementById('reader')
+      if (!readerEl) {
+        startingCamera = false
+        setStatus('Camera viewport element (#reader) not found in DOM. Try again.', 'error')
+        return
+      }
+
       try {
-        await scanner.start(
+        const instance = new Html5Qrcode('reader')
+        scanner = instance
+        const qrConfig = {
+          fps: 12,
+          qrbox: (viewfinderWidth, viewfinderHeight) => getAdaptiveQrbox(viewfinderWidth, viewfinderHeight, isFullscreenScan.value),
+          useBarCodeDetectorIfSupported: true,
+        }
+
+        await requestInitialCameraAccess()
+        await refreshCameraDevices()
+
+        const attempts = [
+          await getRearCameraConfig(selectedCameraId.value),
           { facingMode: 'environment' },
-          {
-            fps: 12,
-            qrbox: (viewfinderWidth, viewfinderHeight) => {
-              const width = Math.min(Math.floor(viewfinderWidth * 0.85), 680)
-              const height = Math.min(Math.floor(viewfinderHeight * 0.78), 210)
-              return { width: Math.max(width, 220), height: Math.max(height, 140) }
-            }
-          },
-          onDecoded,
-          () => {}
-        )
+          { facingMode: 'user' },
+          {},
+        ]
+
+        let lastErr = null
+        let started = false
+        for (const constraint of attempts) {
+          try {
+            await instance.start(constraint, qrConfig, onDecoded, () => {})
+            started = true
+            break
+          } catch (err) {
+            lastErr = err
+            console.warn('Camera start attempt failed for', constraint, err)
+            try { await instance.stop(); instance.clear() } catch (_) {}
+          }
+        }
+
+        if (!started) {
+          scanner = null
+          resetTorchState()
+          const msg = lastErr?.message || String(lastErr || 'Unknown camera error')
+          if (/NotAllowedError|Permission/i.test(msg)) {
+            setStatus('Camera permission denied (NotAllowedError). Allow camera access in your browser/OS settings and retry.', 'error')
+          } else if (/NotFoundError|DevicesNotFound/i.test(msg)) {
+            setStatus('No camera device found on this machine.', 'error')
+          } else if (/NotReadableError|TrackStartError/i.test(msg)) {
+            setStatus('Camera is busy (another app or tab is using it). Close other camera apps and retry.', 'error')
+          } else {
+            setStatus('Camera error: ' + msg, 'error')
+          }
+        } else {
+          await refreshCameraDevices()
+          await nextTick()
+          setTimeout(detectTorchSupport, 150)
+        }
       } catch (e) {
+        scanner = null
+        resetTorchState()
         setStatus('Camera error: ' + (e.message || e), 'error')
+      } finally {
+        startingCamera = false
       }
     }
 
@@ -692,18 +1036,32 @@ createApp({
     }
 
     async function stopCamera() {
+      if (activeVideoTrack && isTorchOn.value) {
+        try {
+          await activeVideoTrack.applyConstraints({ advanced: [{ torch: false }] })
+        } catch (_) {}
+      }
+      resetTorchState()
+
       if (!scanner) return
-      try {
-        await scanner.stop()
-        scanner.clear()
-      } catch {}
+      const instance = scanner
       scanner = null
+      try {
+        await instance.stop()
+      } catch (_) {}
+      try {
+        instance.clear()
+      } catch (_) {}
+      await new Promise((r) => setTimeout(r, 150))
     }
 
     return {
       currentStationId, stationsList, switchStation, canSelectStation, selectedStationName,
       rows, masterList, settings, unifiedRows, missingItems,
-      mode, openMode, closeMode, typed, saveTyped,
+      mode, openMode, closeMode, isFullscreenScan, scannerSectionRef, toggleFullscreenScan,
+      supportsTorch, isTorchOn, setTorchState, toggleTorch,
+      availableCameras, selectedCameraId, switchCameraSource, scanFlashType,
+      typed, saveTyped,
       lastScan, sessionCount, statusMsg,
       masterInputText, loadMasterListFromText, clearMasterList,
       isOnline, isSyncing, dashboardUrl
@@ -711,10 +1069,8 @@ createApp({
   },
   template: `
     <div class="min-h-screen bg-slate-100/80 text-slate-900 font-sans antialiased pb-16 selection:bg-teal-500 selection:text-white">
-      <!-- Sleek Sticky Gradient Header with Dashboard Route Link -->
       <header class="sticky top-0 z-30 bg-gradient-to-r from-slate-900 via-teal-900 to-teal-800 text-white shadow-lg border-b border-white/10 backdrop-blur-md">
         <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col md:flex-row justify-between items-center gap-3">
-          <!-- Brand & Dashboard Clickable Link -->
           <div class="flex items-center gap-3 w-full md:w-auto justify-between md:justify-start">
             <div class="flex items-center gap-2.5">
               <a :href="dashboardUrl" class="group flex items-center gap-2.5 focus:outline-none" title="Return to Dashboard">
@@ -737,7 +1093,6 @@ createApp({
               </a>
             </div>
 
-            <!-- Live Network Pill -->
             <div class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/10 border border-white/10 text-xs font-medium">
               <span class="relative flex h-2 w-2">
                 <span v-if="isOnline" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -747,7 +1102,6 @@ createApp({
             </div>
           </div>
 
-          <!-- Station Selector & Dashboard Nav Button -->
           <div class="flex items-center gap-2.5 w-full md:w-auto">
             <a :href="dashboardUrl" class="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/10 px-3.5 py-2 rounded-xl text-xs font-semibold transition">
               <svg class="w-4 h-4 text-teal-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -772,7 +1126,6 @@ createApp({
             </div>
           </div>
 
-          <!-- Telemetry Counters -->
           <div class="flex items-center gap-2.5 w-full md:w-auto justify-end flex-wrap">
             <div class="flex items-center gap-1.5 bg-white/10 border border-white/10 px-3 py-1.5 rounded-xl text-xs font-semibold">
               <span class="text-teal-200">Scanned</span>
@@ -787,7 +1140,6 @@ createApp({
       </header>
 
       <main class="max-w-6xl mx-auto px-4 sm:px-6 mt-6 space-y-6">
-        <!-- Mode Action Cards -->
         <div class="grid grid-cols-2 gap-4">
           <button @click="openMode('camera')" :class="mode === 'camera'
             ? 'border-teal-500 bg-gradient-to-br from-teal-50 to-white ring-4 ring-teal-500/15 shadow-md'
@@ -823,7 +1175,6 @@ createApp({
           </button>
         </div>
 
-        <!-- Toast Alert Banner -->
         <div v-if="statusMsg.text" :class="statusMsg.type === 'error'
           ? 'bg-rose-50 text-rose-900 border-rose-200/80 shadow-rose-500/5'
           : 'bg-emerald-50 text-emerald-900 border-emerald-200/80 shadow-emerald-500/5'"
@@ -832,22 +1183,63 @@ createApp({
           <span>{{ statusMsg.text }}</span>
         </div>
 
-        <!-- Scanner Card -->
-        <section v-if="mode === 'camera'" class="bg-slate-900 p-4 sm:p-6 rounded-2xl shadow-xl border border-slate-800 text-white transition-all">
-          <div class="max-w-[800px] mx-auto">
-            <div class="flex items-center justify-between mb-3 px-1">
+        <section v-if="mode === 'camera'" ref="scannerSectionRef" :class="isFullscreenScan
+          ? 'fixed inset-0 z-50 w-screen h-screen rounded-none bg-slate-950 p-4 sm:p-6 flex flex-col justify-between overflow-y-auto'
+          : 'bg-slate-900 p-4 sm:p-6 rounded-2xl shadow-xl border border-slate-800 text-white transition-all'">
+          <div :class="isFullscreenScan ? 'w-full max-w-6xl mx-auto flex-1 flex flex-col justify-between gap-4' : 'max-w-4xl mx-auto'">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
               <div class="flex items-center gap-2">
                 <span class="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse"></span>
                 <span class="text-xs font-bold uppercase tracking-wider text-slate-300">Live Optical Viewfinder</span>
               </div>
-              <span class="text-[11px] font-mono text-slate-400">Align barcode horizontally</span>
+              <div class="flex items-center gap-2 flex-wrap justify-end">
+                <select v-if="availableCameras.length > 1" :value="selectedCameraId" @change="switchCameraSource($event.target.value)" aria-label="Camera source" class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-xl px-2.5 py-1.5 max-w-44 truncate focus:outline-none focus:ring-2 focus:ring-teal-400 cursor-pointer">
+                  <option v-for="cam in availableCameras" :key="cam.deviceId" :value="cam.deviceId" class="bg-slate-900 text-white">
+                    {{ cam.label }}
+                  </option>
+                </select>
+                <button v-if="supportsTorch" type="button" @click="toggleTorch" :aria-pressed="isTorchOn" :class="isTorchOn
+                  ? 'bg-amber-400/20 text-amber-300 border-amber-400/50 hover:bg-amber-400/30'
+                  : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 border text-xs font-semibold rounded-xl transition cursor-pointer">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                  </svg>
+                  <span>{{ isTorchOn ? 'Torch On' : 'Torch Off' }}</span>
+                </button>
+                <button type="button" @click="toggleFullscreenScan" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-teal-300 border border-slate-700 text-xs font-semibold rounded-xl transition cursor-pointer">
+                  <svg v-if="!isFullscreenScan" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/>
+                  </svg>
+                  <svg v-else class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 4v5H4m16 0h-5V4M4 15h5v5m11-5h-5v5"/>
+                  </svg>
+                  <span>{{ isFullscreenScan ? 'Exit Full Screen' : 'Full Screen' }}</span>
+                </button>
+              </div>
             </div>
 
-            <div class="relative w-full max-w-[800px] h-[280px] mx-auto bg-slate-950 rounded-xl overflow-hidden ring-1 ring-white/15 shadow-inner flex items-center justify-center">
-              <div id="reader" class="w-full h-full flex items-center justify-center text-slate-400 text-sm">
-                Initializing camera stream...
-              </div>
-              <div class="pointer-events-none absolute inset-4 border border-teal-400/20 rounded-lg"></div>
+            <div v-if="isFullscreenScan && statusMsg.text" :class="statusMsg.type === 'error'
+              ? 'bg-rose-950/90 text-rose-200 border-rose-500/40'
+              : 'bg-emerald-950/90 text-emerald-200 border-emerald-500/40'"
+              class="flex items-center gap-3 px-4 py-2.5 border rounded-xl text-xs sm:text-sm font-semibold shadow-lg">
+              <span :class="statusMsg.type === 'error' ? 'bg-rose-400' : 'bg-emerald-400'" class="w-2.5 h-2.5 rounded-full shrink-0"></span>
+              <span>{{ statusMsg.text }}</span>
+            </div>
+
+            <div :style="isFullscreenScan ? { height: 'clamp(340px, 65vh, 720px)' } : { height: 'clamp(290px, 52vh, 520px)' }" :class="scanFlashType === 'success'
+              ? 'ring-4 ring-emerald-400 shadow-emerald-500/30 shadow-lg'
+              : scanFlashType === 'error'
+                ? 'ring-4 ring-rose-500 shadow-rose-500/30 shadow-lg'
+                : 'ring-1 ring-white/15 shadow-inner'"
+              class="relative w-full bg-slate-950 rounded-xl overflow-hidden transition-all duration-150">
+              <div id="reader" class="w-full h-full"></div>
+              <div :class="scanFlashType === 'success'
+                ? 'border-2 border-emerald-400 bg-emerald-400/10'
+                : scanFlashType === 'error'
+                  ? 'border-2 border-rose-500 bg-rose-500/10'
+                  : 'border border-teal-400/25'"
+                class="pointer-events-none absolute inset-3 sm:inset-5 rounded-lg transition-all duration-150"></div>
             </div>
 
             <div class="flex flex-col sm:flex-row justify-between items-center gap-3 mt-4 pt-3 border-t border-slate-800">
@@ -867,7 +1259,6 @@ createApp({
           </div>
         </section>
 
-        <!-- Batch Manual Keyboard Entry Panel (Textarea) -->
         <section v-if="mode === 'keyboard'" class="bg-white p-4 sm:p-5 rounded-2xl shadow-md border border-slate-200/90">
           <div class="flex flex-col gap-3">
             <div class="relative">
@@ -884,7 +1275,6 @@ createApp({
           </div>
         </section>
 
-        <!-- Modernized Manifest & Scan Table -->
         <div class="bg-white rounded-2xl shadow-sm border border-slate-200/90 overflow-hidden">
           <div class="overflow-x-auto">
             <table class="w-full text-left border-collapse">
@@ -946,7 +1336,6 @@ createApp({
                   </td>
                 </tr>
 
-                <!-- Empty / Unselected States -->
                 <tr v-if="!currentStationId">
                   <td colspan="8" class="p-12 text-center">
                     <div class="inline-flex flex-col items-center max-w-sm">
