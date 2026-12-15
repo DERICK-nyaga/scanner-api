@@ -54,5 +54,9 @@ return [
         'alphabet' => env('SQIDS_ALPHABET'),
         'min_length' => env('SQIDS_MIN_LENGTH', 6),
     ],
+    
+    'ocr_space' => [
+    'key' => env('OCR_SPACE_API_KEY'),
+    ],
 
 ];
