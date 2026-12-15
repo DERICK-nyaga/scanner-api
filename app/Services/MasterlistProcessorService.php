@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\MasterlistContact;
 use App\Models\SmsCampaign;
+use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -11,11 +12,31 @@ use Smalot\PdfParser\Parser as PdfParser;
 
 class MasterlistProcessorService
 {
+    public const MASTERLIST_EXPIRY_MINUTES = 30;
+
     /**
      * Keywords that indicate a package should NOT receive an SMS.
      */
     private array $excludedKeywords = [
         'jumiapaypost',
+    ];
+
+    /**
+     * Known column header aliases for CSV parsing.
+     */
+    private array $knownHeaders = [
+        'phone',
+        'mobile',
+        'contact',
+        'phone_number',
+        'msisdn',
+        'notes',
+        'note',
+        'remarks',
+        'status',
+        'name',
+        'customer_name',
+        'customer',
     ];
 
     /**
@@ -51,27 +72,84 @@ class MasterlistProcessorService
     }
 
     /**
-     * Extract, clean, filter, deduplicate within the new file, and skip numbers
-     * that already received a 'sent' SMS on the same calendar day.
+     * Archive and reset the active masterlist if its oldest active record is more than
+     * 30 minutes old (discarding previous unarchived rows even if SMS were not sent).
+     */
+    public function expireIfOlderThanThirtyMinutes(SmsCampaign $campaign): bool
+    {
+        $oldestActiveCreatedAt = $campaign->contacts()
+            ->where('is_archived', false)
+            ->min('created_at');
+
+        if (! $oldestActiveCreatedAt) {
+            return false;
+        }
+
+        if (Carbon::parse($oldestActiveCreatedAt)->lte(now()->subMinutes(self::MASTERLIST_EXPIRY_MINUTES))) {
+            $this->resetMasterlist($campaign);
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Extract, clean, validate, filter, deduplicate within the new file / fresh 30-minute window,
+     * and ensure a customer receives at most one SMS per calendar day across daily uploads.
      */
     public function importContacts(SmsCampaign $campaign, UploadedFile $file): array
     {
         $rows = $this->extractRowsFromFile($file);
-        $today = now()->toDateString();
+        $now = now();
+        $todayStart = $now->copy()->startOfDay();
+        $todayEnd = $now->copy()->endOfDay();
+        $freshCutoff = $now->copy()->subMinutes(self::MASTERLIST_EXPIRY_MINUTES);
 
-        // Numbers that already have a 'sent' SMS today (across campaign/history)
-        $alreadySentTodayPhones = MasterlistContact::query()
-            ->where('sms_campaign_id', $campaign->id)
-            ->where('sms_status', 'sent')
-            ->whereNotNull('phone')
-            ->whereDate('sent_at', $today)
-            ->pluck('phone')
-            ->flip()
-            ->all();
+        return DB::transaction(function () use (
+            $campaign,
+            $rows,
+            $now,
+            $todayStart,
+            $todayEnd,
+            $freshCutoff
+        ) {
+            // Reset/archive masterlist if more than 30 minutes old (even if SMS were not sent)
+            $this->expireIfOlderThanThirtyMinutes($campaign);
 
-        return DB::transaction(function () use ($campaign, $rows, $alreadySentTodayPhones) {
+            // Numbers that already received a 'sent' SMS today across all campaigns
+            $alreadySentTodayPhones = MasterlistContact::query()
+                ->where('sms_status', 'sent')
+                ->whereNotNull('phone')
+                ->whereBetween('sent_at', [$todayStart, $todayEnd])
+                ->pluck('phone')
+                ->flip()
+                ->all();
+
+            // Numbers already queued/pending/sent today so a customer receives at most one SMS per day
+            // across multiple daily masterlist uploads (ignoring previous days)
+            $alreadyTargetedTodayPhones = MasterlistContact::query()
+                ->where('is_archived', false)
+                ->whereNotNull('phone')
+                ->where('eligibility_status', 'eligible')
+                ->whereIn('sms_status', ['pending', 'queued', 'sent'])
+                ->whereBetween('created_at', [$todayStart, $todayEnd])
+                ->pluck('phone')
+                ->flip()
+                ->all();
+
+            // Only check duplicates on active masterlists within the last 30 minutes (ignore >30m old)
+            $recentActivePhones = MasterlistContact::query()
+                ->where('sms_campaign_id', $campaign->id)
+                ->where('is_archived', false)
+                ->where('created_at', '>=', $freshCutoff)
+                ->whereNotNull('phone')
+                ->pluck('phone')
+                ->flip()
+                ->all();
+
             $uploadBatchId = (string) Str::uuid();
             $seenEligiblePhonesInBatch = [];
+            $recordsToInsert = [];
 
             $batchExtracted = 0;
             $batchEligible = 0;
@@ -84,18 +162,18 @@ class MasterlistProcessorService
                 $rawPhone = (string) ($row['phone'] ?? '');
                 $notes = trim((string) ($row['notes'] ?? ''));
                 $customerName = trim((string) ($row['name'] ?? ''));
-                $combinedText = trim($rawPhone . ' ' . $notes . ' ' . json_encode($row['extra'] ?? []));
+                $searchableText = trim($rawPhone . ' ' . $customerName . ' ' . $notes);
 
                 $normalizedPhone = $this->normalizePhone($rawPhone, keepOnlyFirst: true, sortNumbers: false);
-                $exclusionReason = $this->detectExclusionReason($combinedText, $notes);
+                $exclusionReason = $this->detectExclusionReason($searchableText, $notes);
 
-                if ($exclusionReason !== null) {
-                    $eligibilityStatus = 'excluded';
-                    $smsStatus = 'skipped';
-                    $batchExcluded++;
-                } elseif ($normalizedPhone === null) {
+                if ($normalizedPhone === null) {
                     $eligibilityStatus = 'invalid';
                     $exclusionReason = 'Invalid phone format (must be +254, 254, 07, or 01)';
+                    $smsStatus = 'skipped';
+                    $batchExcluded++;
+                } elseif ($exclusionReason !== null) {
+                    $eligibilityStatus = 'excluded';
                     $smsStatus = 'skipped';
                     $batchExcluded++;
                 } elseif (isset($alreadySentTodayPhones[$normalizedPhone])) {
@@ -104,7 +182,15 @@ class MasterlistProcessorService
                     $smsStatus = 'skipped';
                     $batchExcluded++;
                     $batchSentToday++;
-                } elseif (isset($seenEligiblePhonesInBatch[$normalizedPhone])) {
+                } elseif (isset($alreadyTargetedTodayPhones[$normalizedPhone])) {
+                    $eligibilityStatus = 'duplicate';
+                    $exclusionReason = 'Already queued or eligible for SMS today';
+                    $smsStatus = 'skipped';
+                    $batchExcluded++;
+                } elseif (
+                    isset($seenEligiblePhonesInBatch[$normalizedPhone]) ||
+                    isset($recentActivePhones[$normalizedPhone])
+                ) {
                     $eligibilityStatus = 'duplicate';
                     $exclusionReason = 'Duplicate contact number';
                     $smsStatus = 'skipped';
@@ -116,29 +202,39 @@ class MasterlistProcessorService
                     $batchEligible++;
                 }
 
-                MasterlistContact::create([
+                $recordsToInsert[] = [
                     'sms_campaign_id' => $campaign->id,
                     'upload_batch_id' => $uploadBatchId,
                     'raw_phone' => $rawPhone,
                     'phone' => $normalizedPhone,
-                    'customer_name' => $customerName ?: null,
-                    'notes' => $notes ?: null,
-                    'raw_row' => $row,
+                    'customer_name' => $customerName !== '' ? $customerName : null,
+                    'notes' => $notes !== '' ? $notes : null,
+                    'raw_row' => json_encode($row),
                     'eligibility_status' => $eligibilityStatus,
                     'exclusion_reason' => $exclusionReason,
                     'sms_status' => $smsStatus,
                     'is_archived' => false,
                     'archived_at' => null,
-                ]);
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+
+            foreach (array_chunk($recordsToInsert, 250) as $chunk) {
+                MasterlistContact::insert($chunk);
             }
 
             $activeContacts = $campaign->contacts()->where('is_archived', false);
 
+            $totalExtracted = (clone $activeContacts)->count();
+            $totalEligible = (clone $activeContacts)->where('eligibility_status', 'eligible')->count();
+            $totalExcluded = (clone $activeContacts)->where('eligibility_status', '!=', 'eligible')->count();
+
             $campaign->update([
                 'status' => 'draft',
-                'total_extracted' => (clone $activeContacts)->count(),
-                'total_eligible' => (clone $activeContacts)->where('eligibility_status', 'eligible')->count(),
-                'total_excluded' => (clone $activeContacts)->where('eligibility_status', '!=', 'eligible')->count(),
+                'total_extracted' => $totalExtracted,
+                'total_eligible' => $totalEligible,
+                'total_excluded' => $totalExcluded,
             ]);
 
             // Return stats specifically for the newly uploaded list
@@ -148,9 +244,9 @@ class MasterlistProcessorService
                 'total_eligible' => $batchEligible,
                 'total_excluded' => $batchExcluded,
                 'skipped_sent_today' => $batchSentToday,
-                'campaign_total_extracted' => (int) $campaign->total_extracted,
-                'campaign_total_eligible' => (int) $campaign->total_eligible,
-                'campaign_total_excluded' => (int) $campaign->total_excluded,
+                'campaign_total_extracted' => $totalExtracted,
+                'campaign_total_eligible' => $totalEligible,
+                'campaign_total_excluded' => $totalExcluded,
             ];
         });
     }
@@ -297,21 +393,18 @@ class MasterlistProcessorService
     }
 
     /**
-     * Extract structured rows from CSV or PDF.
+     * Extract structured rows from CSV, TXT, or PDF.
      */
     private function extractRowsFromFile(UploadedFile $file): array
     {
         $extension = strtolower($file->getClientOriginalExtension());
 
-        if ($extension === 'csv') {
-            return $this->parseCsv($file->getRealPath());
-        }
-
-        if ($extension === 'pdf') {
-            return $this->parsePdf($file->getRealPath());
-        }
-
-        throw new \InvalidArgumentException('Unsupported file format. Please upload a CSV or PDF file.');
+        return match ($extension) {
+            'csv' => $this->parseCsv($file->getRealPath()),
+            'txt' => $this->parseTextLines(file_get_contents($file->getRealPath()) ?: ''),
+            'pdf' => $this->parsePdf($file->getRealPath()),
+            default => throw new \InvalidArgumentException('Unsupported file format. Please upload a CSV, TXT, or PDF file.'),
+        };
     }
 
     private function parseCsv(string $path): array
@@ -329,17 +422,15 @@ class MasterlistProcessorService
                 continue;
             }
 
+            $normalizedCells = array_map(
+                fn ($h) => strtolower(preg_replace('/\s+/', '_', trim((string) $h))),
+                $line
+            );
+
             if ($headers === null) {
-                $joined = strtolower(implode(' ', $line));
-                if (
-                    str_contains($joined, 'phone') ||
-                    str_contains($joined, 'mobile') ||
-                    str_contains($joined, 'contact') ||
-                    str_contains($joined, 'note') ||
-                    str_contains($joined, 'remark') ||
-                    str_contains($joined, 'msisdn')
-                ) {
-                    $headers = array_map(fn ($h) => strtolower(trim((string) $h)), $line);
+                $matchedHeaders = array_intersect($normalizedCells, $this->knownHeaders);
+                if (count($matchedHeaders) >= 1 && (in_array('phone', $matchedHeaders, true) || in_array('mobile', $matchedHeaders, true) || in_array('contact', $matchedHeaders, true) || in_array('phone_number', $matchedHeaders, true) || in_array('msisdn', $matchedHeaders, true))) {
+                    $headers = $normalizedCells;
                     continue;
                 }
                 $headers = [];
@@ -385,8 +476,12 @@ class MasterlistProcessorService
     {
         $parser = new PdfParser();
         $pdf = $parser->parseFile($path);
-        $text = $pdf->getText();
 
+        return $this->parseTextLines($pdf->getText());
+    }
+
+    private function parseTextLines(string $text): array
+    {
         $lines = preg_split('/\r\n|\r|\n/', $text) ?: [];
         $rows = [];
 
@@ -397,13 +492,14 @@ class MasterlistProcessorService
             }
 
             $phone = $this->findPhoneInString($trimmed);
-            if ($phone === null && !$this->detectExclusionReason($trimmed, $trimmed)) {
+            if ($phone === null && $this->detectExclusionReason($trimmed, $trimmed) === null) {
                 continue;
             }
 
-            $notes = '';
-            if ($phone !== null && preg_match('/' . preg_quote($phone, '/') . '(.*)$/', $trimmed, $m)) {
-                $notes = trim($m[1]);
+            $notes = $trimmed;
+            if ($phone !== null) {
+                $notes = trim(preg_replace('/' . preg_quote($phone, '/') . '/', ' ', $trimmed, 1) ?? $trimmed);
+                $notes = preg_replace('/\s{2,}/', ' ', $notes) ?? $notes;
             }
 
             $rows[] = [
@@ -430,8 +526,8 @@ class MasterlistProcessorService
 
     private function findPhoneInString(string $text): ?string
     {
-        if (preg_match('/=?\+?254[\s\-]?(?:7|1)[\d\s\-]{7,12}|=?(?:07|01)[\d\s\-]{7,11}/', $text, $match)) {
-            return trim($match[0]);
+        if (preg_match('/(?:^|[^\d])(=?\+?254[\s\-]?(?:7|1)\d[\d\s\-]{6,10}|=?(?:07|01)\d[\d\s\-]{6,9})(?:[^\d]|$)/', $text, $match)) {
+            return trim($match[1]);
         }
         return null;
     }
