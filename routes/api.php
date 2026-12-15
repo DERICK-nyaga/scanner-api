@@ -2,12 +2,14 @@
 
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\Api\AccessTelemetryController;
+use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\SmsCampaignApiController;
 use App\Http\Controllers\Auth\PasswordlessAuthController;
 use App\Http\Controllers\InviteAccessController;
 use App\Http\Controllers\LinehaulDispatchController;
 use App\Http\Controllers\ScanController;
 use App\Http\Controllers\ScanLogController;
+use App\Http\Controllers\StationPaymentBreakdownController;
 use App\Models\Station;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -33,8 +35,36 @@ Route::prefix('linehaul')->middleware(['web', 'workspace'])->group(function () {
     Route::get('/partners', [LinehaulDispatchController::class, 'getLinehaulPartners']);
 });
 
+// 2B. STATION INVOICES API (Text & Image/PDF Upload + OCR + Keyword Extraction + Payment Verification)
+Route::prefix('invoices')->middleware(['web', 'workspace'])->group(function () {
+    Route::get('/', [InvoiceController::class, 'index'])->name('api.invoices.index');
+    Route::post('/', [InvoiceController::class, 'store'])->name('api.invoices.store');
+    Route::get('/{invoice}/file', [InvoiceController::class, 'file'])->name('api.invoices.file');
+
+    Route::post('/mark-paid', [InvoiceController::class, 'markAsPaid'])
+        ->middleware('administrator')
+        ->name('api.invoices.mark-paid');
+});
+
+// 2C. STATION PAYMENT BREAKDOWN IMPORT, MONTHLY LISTS, COLUMN EDITING, CONTACTS & PAYMENT STATUS API
+Route::prefix('station-payments')->middleware(['web', 'workspace'])->group(function () {
+    Route::get('/', [StationPaymentBreakdownController::class, 'index'])->name('api.station-payments.index');
+    Route::post('/import', [StationPaymentBreakdownController::class, 'import'])->name('api.station-payments.import');
+    Route::post('/mark-paid', [StationPaymentBreakdownController::class, 'markRowsPaid'])->name('api.station-payments.mark-paid');
+
+    // Permanent Station Contact Directory & Create Station endpoints
+    Route::get('/contacts', [StationPaymentBreakdownController::class, 'listContacts'])->name('api.station-payments.contacts.index');
+    Route::post('/contacts', [StationPaymentBreakdownController::class, 'storeContact'])->name('api.station-payments.contacts.store');
+    Route::post('/contacts/import', [StationPaymentBreakdownController::class, 'importContacts'])->name('api.station-payments.contacts.import');
+    Route::delete('/contacts/{contact}', [StationPaymentBreakdownController::class, 'destroyContact'])->name('api.station-payments.contacts.destroy');
+
+    Route::patch('/rows/{breakdown}', [StationPaymentBreakdownController::class, 'updateRow'])->name('api.station-payments.rows.update');
+    Route::delete('/rows/{breakdown}', [StationPaymentBreakdownController::class, 'destroyRow'])->name('api.station-payments.rows.destroy');
+    Route::patch('/lists/{list}/columns', [StationPaymentBreakdownController::class, 'updateListColumns'])->name('api.station-payments.lists.columns');
+    Route::delete('/lists/{list}', [StationPaymentBreakdownController::class, 'destroyList'])->name('api.station-payments.lists.destroy');
+});
+
 // 3. STATION-SCOPED & ADMIN STATION READ / DISCREPANCY ENDPOINTS
-// (AdminController enforces station ownership for operators and full access for admins)
 Route::prefix('admin')->middleware(['web', 'workspace'])->group(function () {
     Route::get('/stations', [AdminController::class, 'indexStations']);
     Route::get('/stations/{stationId}/details', [AdminController::class, 'getStationDetails']);
@@ -109,13 +139,13 @@ Route::prefix('sms')->middleware(['web', 'workspace', 'administrator'])->group(f
 
     Route::post('/campaigns/{campaign}/masterlist', [SmsCampaignApiController::class, 'uploadMasterlist']);
     Route::post('/campaigns/{campaign}/send', [SmsCampaignApiController::class, 'sendBatches']);
+    Route::post('/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed']);
     Route::get('/campaigns/{campaign}/audit', [SmsCampaignApiController::class, 'audit']);
     Route::get('/campaigns/{campaign}/contacts', [SmsCampaignApiController::class, 'contacts']);
     Route::delete('/campaigns/{campaign}/contacts/{contact}', [SmsCampaignApiController::class, 'destroyContact']);
     Route::post('/campaigns/{campaign}/reset', [SmsCampaignApiController::class, 'resetMasterlist']);
 });
 
-Route::post('/sms/campaigns/{campaign}/retry-failed', [SmsCampaignApiController::class, 'retryFailed'])->middleware(['web', 'workspace', 'administrator']);
 Route::post('/sms/webhooks/dlr', [SmsCampaignApiController::class, 'deliveryReportWebhook']);
 
 // 6. TELEMETRY & RETURNS OPERATIONS API
