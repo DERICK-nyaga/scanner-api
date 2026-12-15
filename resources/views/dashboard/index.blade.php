@@ -22,11 +22,11 @@
                     PickUp Hub Control Center
                 </h1>
                 <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-                    Unified station workspace for inbound intake, reverse logistics, waybills, and real-time package scanning.
+                    Unified station workspace for inbound intake, reverse logistics, waybills, invoices, and real-time package scanning.
                 </p>
             </div>
 
-            <!-- Active Station Pill (Auth-Free) -->
+            <!-- Active Station Pill -->
             <div class="flex items-center gap-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 px-4 py-3 rounded-2xl w-full md:w-auto justify-between md:justify-end">
                 <div class="text-left md:text-right">
                     <p class="text-xs font-bold text-slate-900 dark:text-white">
@@ -83,7 +83,7 @@
             <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 px-1">
                 Core Station Operations
             </h2>
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
 
                 <!-- 1. Incoming Packages Intake -->
                 <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm hover:border-indigo-400 dark:hover:border-indigo-600 transition flex flex-col justify-between">
@@ -145,6 +145,78 @@
                     </div>
                 </div>
 
+                <!-- 4. Station Invoices -->
+                <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm hover:border-indigo-400 dark:hover:border-indigo-600 transition flex flex-col justify-between">
+                    <div>
+                        <div class="w-11 h-11 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center text-xl mb-4">
+                            🧾
+                        </div>
+                        <h3 class="text-base font-bold text-slate-900 dark:text-white">Station Invoices</h3>
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                            Upload invoice PDFs/images, review extracted billing details, and track payment verification statuses.
+                        </p>
+                    </div>
+                    <div class="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+                        <a href="{{ route('invoice.upload') }}" class="flex-1 text-center py-2.5 px-3 bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold rounded-xl transition">
+                            + Upload Invoice
+                        </a>
+                        <a href="#dashboardInvoicesSection" class="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition">
+                            History
+                        </a>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- RECENT STATION INVOICES (DIRECT DASHBOARD ACCESS) -->
+        <div id="dashboardInvoicesSection" class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-sm">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                            🧾 Station Invoices &amp; Payment Status
+                        </h2>
+                        <span id="dashboardInvoicesCountBadge" class="bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
+                            Loading...
+                        </span>
+                    </div>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Quick access to your station's submitted invoices, extracted amounts, and payment statuses.
+                    </p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="refreshDashboardInvoicesBtn" class="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition">
+                        Refresh
+                    </button>
+                    <a href="{{ route('invoice.upload') }}" class="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold rounded-xl shadow-sm transition">
+                        + Upload / Manage Invoices &rarr;
+                    </a>
+                </div>
+            </div>
+
+            <div class="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                <div class="overflow-x-auto max-h-[320px]">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 sticky top-0">
+                            <tr>
+                                <th class="p-3.5 pl-5">Invoice / Ref</th>
+                                <th class="p-3.5">Station</th>
+                                <th class="p-3.5">Amount</th>
+                                <th class="p-3.5">Status</th>
+                                <th class="p-3.5">Submitted</th>
+                                <th class="p-3.5 pr-5 text-right">File</th>
+                            </tr>
+                        </thead>
+                        <tbody id="dashboardInvoicesTbody" class="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
+                            <tr>
+                                <td colspan="6" class="p-6 text-center text-slate-500">
+                                    Loading station invoices...
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
 
@@ -180,4 +252,111 @@
 
     </div>
 </div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const tbody = document.getElementById('dashboardInvoicesTbody');
+    const badge = document.getElementById('dashboardInvoicesCountBadge');
+    const refreshBtn = document.getElementById('refreshDashboardInvoicesBtn');
+
+    function escapeHtml(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
+    async function loadDashboardInvoices() {
+        if (refreshBtn) {
+            refreshBtn.disabled = true;
+            refreshBtn.textContent = 'Refreshing...';
+        }
+
+        try {
+            const res = await fetch("{{ route('api.invoices.index') }}", {
+                credentials: 'same-origin',
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+            });
+
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+            }
+
+            const payload = await res.json();
+            const invoices = Array.isArray(payload)
+                ? payload
+                : (Array.isArray(payload.invoices) ? payload.invoices : (Array.isArray(payload.data) ? payload.data : []));
+
+            if (badge) {
+                badge.textContent = `${invoices.length} invoice${invoices.length === 1 ? '' : 's'}`;
+            }
+
+            if (!tbody) return;
+
+            if (invoices.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="6" class="p-8 text-center text-slate-500">
+                            No invoices uploaded yet. Click <strong>+ Upload / Manage Invoices</strong> to submit your first invoice.
+                        </td>
+                    </tr>
+                `;
+                return;
+            }
+
+            tbody.innerHTML = invoices.slice(0, 10).map((inv) => {
+                const ref = inv.invoice_number || inv.reference || inv.title || `INV-#${inv.id}`;
+                const stationLabel = inv.station?.unique_identifier || inv.station?.name || inv.station_name || 'Assigned Station';
+                const amount = inv.amount !== null && inv.amount !== undefined && inv.amount !== ''
+                    ? `${inv.currency || 'KES'} ${Number(inv.amount).toLocaleString()}`
+                    : '—';
+                const isPaid = Boolean(inv.is_paid) || String(inv.status || '').toLowerCase() === 'paid';
+                const statusBadge = isPaid
+                    ? `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">Paid</span>`
+                    : `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-50 text-amber-800 border border-amber-200">${escapeHtml(inv.status || 'Pending')}</span>`;
+                const createdAt = inv.created_at ? String(inv.created_at).slice(0, 10) : '—';
+                const hasFile = Boolean(inv.file_path || inv.has_file || inv.file_url);
+                const fileCell = hasFile
+                    ? `<a href="/api/invoices/${encodeURIComponent(inv.id)}/file" target="_blank" class="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg font-semibold transition">View File</a>`
+                    : `<span class="text-slate-400">Text Only</span>`;
+
+                return `
+                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                        <td class="p-3.5 pl-5 font-mono font-bold text-slate-900 dark:text-white">${escapeHtml(ref)}</td>
+                        <td class="p-3.5 text-slate-600 dark:text-slate-300">${escapeHtml(stationLabel)}</td>
+                        <td class="p-3.5 font-semibold text-slate-900 dark:text-white">${escapeHtml(amount)}</td>
+                        <td class="p-3.5">${statusBadge}</td>
+                        <td class="p-3.5 text-slate-500 font-mono">${escapeHtml(createdAt)}</td>
+                        <td class="p-3.5 pr-5 text-right">${fileCell}</td>
+                    </tr>
+                `;
+            }).join('');
+        } catch (err) {
+            if (badge) badge.textContent = 'Unavailable';
+            if (tbody) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="6" class="p-6 text-center text-slate-500">
+                            Unable to load invoice list right now. <a href="{{ route('invoice.upload') }}" class="text-purple-600 font-semibold underline">Open Invoices Page</a>
+                        </td>
+                    </tr>
+                `;
+            }
+        } finally {
+            if (refreshBtn) {
+                refreshBtn.disabled = false;
+                refreshBtn.textContent = 'Refresh';
+            }
+        }
+    }
+
+    refreshBtn?.addEventListener('click', loadDashboardInvoices);
+    loadDashboardInvoices();
+});
+</script>
 @endsection
