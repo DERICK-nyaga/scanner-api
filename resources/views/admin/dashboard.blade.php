@@ -3,8 +3,18 @@
 @section('title', 'PickUp Hub | Station Admin Dashboard')
 
 @section('content')
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+@php
+    $dashboardUser = auth()->guard('station')->user()
+        ?? auth()->guard('web')->user()
+        ?? request()->user();
+    $dashboardRole = strtolower(trim((string) ($dashboardUser->role ?? '')));
+    $isSuperAdmin = $dashboardRole === 'superadmin';
+    $isOnAdminDashboard = request()->is('admin/dashboard')
+        || request()->routeIs('admin.dashboard')
+        || request()->routeIs('admin.dashboard.*');
+@endphp
 
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
     <!-- PAGE HEADER -->
     <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div>
@@ -15,6 +25,11 @@
             <p class="text-xs text-slate-600 mt-0.5">Manage live manifests, reverse logistics, audit snapshots, and operator controls.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
+            @if($isSuperAdmin && ! $isOnAdminDashboard)
+                <a href="{{ url('/admin/dashboard') }}" style="background-color: #0f172a; color: #ffffff;" class="hover:opacity-95 text-xs font-semibold px-3.5 py-2 rounded-lg shadow-sm transition flex items-center gap-2">
+                    <i class="fa-solid fa-gauge-high"></i> Admin Dashboard
+                </a>
+            @endif
             <a href="/app/" target="_blank" style="background-color: #0f172a; color: #ffffff;" class="hover:opacity-95 text-xs font-semibold px-3.5 py-2 rounded-lg shadow-sm transition flex items-center gap-2">
                 <i class="fa-solid fa-box-open"></i> Open Station PWA Scanner
             </a>
