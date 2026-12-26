@@ -22,6 +22,25 @@
         </div>
     </div>
 
+    <!-- FLASH ALERTS -->
+    @if(session('success'))
+        <div class="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+            <i class="fa-solid fa-circle-check text-emerald-600 shrink-0"></i>
+            <span>{{ session('success') }}</span>
+        </div>
+    @endif
+
+    @if($errors->any())
+        <div class="flex items-start gap-2 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+            <i class="fa-solid fa-circle-exclamation text-red-500 mt-0.5 shrink-0"></i>
+            <ul class="list-disc list-inside space-y-0.5">
+                @foreach($errors->all() as $error)
+                    <li>{{ $error }}</li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
     <!-- UPLOAD FORM CARD -->
     <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-8">
         <h3 class="text-base font-bold text-slate-900 mb-1 flex items-center gap-2">
@@ -33,7 +52,7 @@
         <form id="deliveryNoteForm" action="{{ route('operations.delivery-notes.store') }}" method="POST" enctype="multipart/form-data" class="space-y-4">
             @csrf
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-4 items-end">
-                
+
                 <!-- Station Selection -->
                 <div class="sm:col-span-1 md:col-span-3">
                     <label class="block text-xs font-medium text-slate-700 uppercase tracking-wider mb-1.5">Select Station</label>
@@ -112,7 +131,17 @@
         <div class="divide-y divide-slate-100 md:hidden">
             @forelse($deliveryNotes as $note)
             @php
-                $isPdf = \Illuminate\Support\Str::endsWith(strtolower($note->original_filename), '.pdf');
+                $isPdf = \Illuminate\Support\Str::endsWith(strtolower((string) $note->original_filename), '.pdf');
+                $cleanPath = ltrim((string) $note->file_path, '/');
+                if (\Illuminate\Support\Str::startsWith($cleanPath, 'public/')) {
+                    $cleanPath = \Illuminate\Support\Str::after($cleanPath, 'public/');
+                }
+                if (\Illuminate\Support\Str::startsWith($cleanPath, 'storage/')) {
+                    $cleanPath = \Illuminate\Support\Str::after($cleanPath, 'storage/');
+                }
+                $disk = \Illuminate\Support\Facades\Storage::disk('public');
+                $exists = $cleanPath !== '' && $disk->exists($cleanPath);
+                $docUrl = $exists ? $disk->url($cleanPath) : null;
             @endphp
             <div class="p-4 space-y-3 hover:bg-slate-50 transition">
                 <div class="flex items-center justify-between gap-2">
@@ -133,14 +162,28 @@
                     <span class="font-medium break-all leading-snug">{{ $note->original_filename }}</span>
                 </div>
 
-                <div class="flex items-center justify-between gap-3 pt-1">
+                <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
                     <span class="text-[11px] text-slate-400">
                         <i class="fa-regular fa-clock mr-1"></i>{{ $note->created_at }}
                     </span>
-                    <a href="{{ Storage::url($note->file_path) }}" target="_blank" class="bg-hub-50 hover:bg-hub-600 text-hub-700 hover:text-white font-medium py-2 px-3.5 rounded-lg border border-hub-200 transition text-xs shadow-sm inline-flex items-center gap-1.5 shrink-0">
-                        <i class="fa-solid fa-eye text-[10px]"></i>
-                        <span>View Document</span>
-                    </a>
+                    <div class="flex items-center gap-2 shrink-0">
+                        @if($docUrl)
+                            <a href="{{ $docUrl }}" target="_blank" rel="noopener noreferrer" class="bg-hub-50 hover:bg-hub-600 text-hub-700 hover:text-white font-medium py-2 px-3 rounded-lg border border-hub-200 transition text-xs shadow-sm inline-flex items-center gap-1.5">
+                                <i class="fa-solid fa-eye text-[10px]"></i>
+                                <span>View</span>
+                            </a>
+                        @else
+                            <span class="text-[11px] text-red-500 font-medium">File missing</span>
+                        @endif
+                        <form action="{{ route('operations.delivery-notes.destroy', $note) }}" method="POST" class="inline" onsubmit="return confirm('Delete this delivery note permanently?');">
+                            @csrf
+                            @method('DELETE')
+                            <button type="submit" class="bg-red-50 hover:bg-red-600 text-red-700 hover:text-white font-medium py-2 px-3 rounded-lg border border-red-200 transition text-xs shadow-sm inline-flex items-center gap-1.5">
+                                <i class="fa-solid fa-trash-can text-[10px]"></i>
+                                <span>Delete</span>
+                            </button>
+                        </form>
+                    </div>
                 </div>
             </div>
             @empty
@@ -165,7 +208,17 @@
                 <tbody class="divide-y divide-slate-100 text-slate-700">
                     @forelse($deliveryNotes as $note)
                     @php
-                        $isPdf = \Illuminate\Support\Str::endsWith(strtolower($note->original_filename), '.pdf');
+                        $isPdf = \Illuminate\Support\Str::endsWith(strtolower((string) $note->original_filename), '.pdf');
+                        $cleanPath = ltrim((string) $note->file_path, '/');
+                        if (\Illuminate\Support\Str::startsWith($cleanPath, 'public/')) {
+                            $cleanPath = \Illuminate\Support\Str::after($cleanPath, 'public/');
+                        }
+                        if (\Illuminate\Support\Str::startsWith($cleanPath, 'storage/')) {
+                            $cleanPath = \Illuminate\Support\Str::after($cleanPath, 'storage/');
+                        }
+                        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+                        $exists = $cleanPath !== '' && $disk->exists($cleanPath);
+                        $docUrl = $exists ? $disk->url($cleanPath) : null;
                     @endphp
                     <tr class="hover:bg-slate-50 transition">
                         <td class="p-4 font-semibold text-slate-900 whitespace-nowrap">{{ $note->station->unique_identifier ?? 'N/A' }}</td>
@@ -188,10 +241,24 @@
                         </td>
                         <td class="p-4 text-slate-400 whitespace-nowrap">{{ $note->created_at }}</td>
                         <td class="p-4 text-right whitespace-nowrap">
-                            <a href="{{ Storage::url($note->file_path) }}" target="_blank" class="bg-hub-50 hover:bg-hub-600 text-hub-700 hover:text-white font-medium py-1.5 px-3 rounded-lg border border-hub-200 transition text-xs shadow-sm inline-flex items-center gap-1.5">
-                                <i class="fa-solid fa-eye text-[10px]"></i>
-                                <span>View Document</span>
-                            </a>
+                            <div class="inline-flex items-center gap-2">
+                                @if($docUrl)
+                                    <a href="{{ $docUrl }}" target="_blank" rel="noopener noreferrer" class="bg-hub-50 hover:bg-hub-600 text-hub-700 hover:text-white font-medium py-1.5 px-3 rounded-lg border border-hub-200 transition text-xs shadow-sm inline-flex items-center gap-1.5">
+                                        <i class="fa-solid fa-eye text-[10px]"></i>
+                                        <span>View Document</span>
+                                    </a>
+                                @else
+                                    <span class="text-[11px] text-red-500 font-medium">File missing</span>
+                                @endif
+                                <form action="{{ route('operations.delivery-notes.destroy', $note) }}" method="POST" class="inline" onsubmit="return confirm('Delete this delivery note permanently?');">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit" class="bg-red-50 hover:bg-red-600 text-red-700 hover:text-white font-medium py-1.5 px-3 rounded-lg border border-red-200 transition text-xs shadow-sm inline-flex items-center gap-1.5">
+                                        <i class="fa-solid fa-trash-can text-[10px]"></i>
+                                        <span>Delete</span>
+                                    </button>
+                                </form>
+                            </div>
                         </td>
                     </tr>
                     @empty
