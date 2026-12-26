@@ -6,7 +6,6 @@ use App\Mail\LoginOtpMail;
 use App\Mail\ReturnPickupOtpMail;
 use App\Mail\StationDiscrepancyReportMail;
 use App\Mail\VerifiedReturnPickupMail;
-use App\Models\DeliveryNote;
 use App\Models\DiscrepancyReportLog;
 use App\Models\MasterList;
 use App\Models\PublishedAuditLog;
@@ -27,9 +26,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AdminController extends Controller
@@ -50,6 +47,33 @@ class AdminController extends Controller
     protected function isPrivilegedAccount($account): bool
     {
         return $account && in_array($account->role, ['admin', 'superadmin'], true);
+    }
+
+    protected function authorizeStationAccess(Request $request, int $targetStationId, string $message = 'You are not authorized to access this station.'): void
+    {
+        $scopedStationId = $this->stationScopeId($request);
+        abort_if($scopedStationId !== null && $targetStationId !== $scopedStationId, 403, $message);
+    }
+
+    /**
+     * Standalone view for Admin/Superadmin multi-station mass assign (same linehaul).
+     */
+    public function massAssignReturnsView(Request $request)
+    {
+        abort_if(
+            ! $this->isPrivilegedAccount($request->user()),
+            403,
+            'Only administrator and superadmin accounts can access multi-station mass assignment.'
+        );
+
+        $returns = ReturnedPackage::with(['pickup', 'station'])
+            ->where('status', '!=', 'Returned to Jumia Network')
+            ->whereNotNull('linehaul_id')
+            ->where('linehaul_id', '!=', '')
+            ->latest()
+            ->get();
+
+        return view('admin.returns_mass_assign', compact('returns'));
     }
 
     /**
@@ -313,10 +337,8 @@ class AdminController extends Controller
      */
     public function previewDiscrepancyReport(Request $request, $stationId): JsonResponse
     {
-        $scopedStationId = $this->stationScopeId($request);
         $targetStationId = (int) $stationId;
-
-        abort_if($scopedStationId !== null && $targetStationId !== $scopedStationId, 403, 'You are not authorized to preview discrepancy reports for this station.');
+        $this->authorizeStationAccess($request, $targetStationId, 'You are not authorized to preview discrepancy reports for this station.');
 
         $station = Station::query()->findOrFail($targetStationId);
         $payload = $this->buildStationDiscrepancyPayload($station);
@@ -345,14 +367,8 @@ class AdminController extends Controller
     public function exportDiscrepancyReportCsv(Request $request, $stationId): StreamedResponse
     {
         $account = $request->user();
-        $scopedStationId = $this->stationScopeId($request);
         $targetStationId = (int) $stationId;
-
-        abort_if(
-            $scopedStationId !== null && $targetStationId !== $scopedStationId,
-            403,
-            'You are not authorized to export discrepancy reports for this station.'
-        );
+        $this->authorizeStationAccess($request, $targetStationId, 'You are not authorized to export discrepancy reports for this station.');
 
         $station = Station::query()->findOrFail($targetStationId);
 
@@ -448,10 +464,8 @@ class AdminController extends Controller
     public function sendDiscrepancyReport(Request $request, $stationId): JsonResponse
     {
         $account = $request->user();
-        $scopedStationId = $this->stationScopeId($request);
         $targetStationId = (int) $stationId;
-
-        abort_if($scopedStationId !== null && $targetStationId !== $scopedStationId, 403, 'You are not authorized to send discrepancy reports for this station.');
+        $this->authorizeStationAccess($request, $targetStationId, 'You are not authorized to send discrepancy reports for this station.');
 
         $station = Station::query()->findOrFail($targetStationId);
 
@@ -540,10 +554,11 @@ class AdminController extends Controller
                         customSubject: $subject
                     ));
                 } else {
-                    Mail::raw($reportBody, static function ($mail) use ($emailAddress, $subject): void {
-                        $mail->to($emailAddress)->subject($subject);
+                    Mail::raw($reportBody, static function ($message) use ($emailAddress, $subject): void {
+                        $message->to($emailAddress)->subject($subject);
                     });
                 }
+
                 $deliveryChannel = 'email';
                 $recipientAddress = $emailAddress;
             } catch (\Throwable $exception) {
@@ -686,9 +701,12 @@ class AdminController extends Controller
 
     public function index(Request $request)
     {
-        $stationId = $request->input('station_id');
+        $stationId = (int) $request->input('station_id');
+        if ($stationId > 0) {
+            $this->authorizeStationAccess($request, $stationId);
+        }
 
-        $scans = ScanLog::where('station_id', $stationId)
+        $scans = ScanLog::when($stationId > 0, fn ($q) => $q->where('station_id', $stationId))
             ->where('is_archived', false)
             ->latest()
             ->get()
@@ -806,62 +824,19 @@ class AdminController extends Controller
         ]);
     }
 
-    public function indexDeliveryNotes(Request $request)
-    {
-        $stationId = $this->stationScopeId($request);
-        $stations = $stationId === null ? Station::query()->get() : Station::query()->whereKey($stationId)->get();
-        $deliveryNotesQuery = DeliveryNote::with('station')->latest();
-        if ($stationId !== null) {
-            $deliveryNotesQuery->where('station_id', $stationId);
-        }
-        $deliveryNotes = $deliveryNotesQuery->get();
-
-        return view('admin.delivery_notes', compact('deliveryNotes', 'stations') + ['assignedStationId' => $stationId]);
-    }
-
-    public function storeDeliveryNote(Request $request)
-    {
-        $stationId = $this->stationScopeId($request);
-        if ($stationId !== null) {
-            $request->merge(['station_id' => $stationId]);
-        }
-        $request->validate([
-            'station_id' => 'required|exists:stations,id',
-            'delivery_note' => 'required|file|max:10240',
-        ]);
-
-        $file = $request->file('delivery_note');
-        $scanResult = $this->scanFileWithClamAv($file->getRealPath());
-        if (! $scanResult['clean']) {
-            return back()->withErrors(['delivery_note' => $scanResult['message']]);
-        }
-
-        $originalName = $file->getClientOriginalName();
-        $ext = strtolower($file->getClientOriginalExtension() ?: 'bin');
-        $safeBaseName = (string) Str::uuid();
-        $storedPath = "delivery_notes/{$safeBaseName}.{$ext}";
-
-        Storage::disk('public')->put($storedPath, file_get_contents($file->getRealPath()));
-
-        DeliveryNote::create([
-            'station_id' => $request->station_id,
-            'original_filename' => $originalName,
-            'file_path' => $storedPath,
-        ]);
-
-        return back()->with('success', 'Delivery note/waybill uploaded successfully.');
-    }
-
     public function saveManifestNote(Request $request, $stationId)
     {
+        $targetStationId = (int) $stationId;
+        $this->authorizeStationAccess($request, $targetStationId);
+
         $request->validate([
-            'code' => 'required|string',
-            'note' => 'nullable|string',
+            'code' => 'required|string|max:255',
+            'note' => 'nullable|string|max:2000',
         ]);
 
         $trackingNumber = strtoupper(trim($request->code));
 
-        $masterItem = MasterList::where('station_id', $stationId)
+        $masterItem = MasterList::where('station_id', $targetStationId)
             ->where('tracking_number', $trackingNumber)
             ->first();
 
@@ -871,7 +846,7 @@ class AdminController extends Controller
 
         $scanLog = ScanLog::updateOrCreate(
             [
-                'station_id' => $stationId,
+                'station_id' => $targetStationId,
                 'tracking_number' => $trackingNumber,
             ],
             [
@@ -946,6 +921,7 @@ class AdminController extends Controller
                 ]);
 
                 abort(response()->json([
+                    'code' => 'OTP_EMAIL_FAILED',
                     'message' => 'The OTP email could not be sent. Check SMTP mail configuration and try again.',
                 ], 502));
             }
@@ -953,7 +929,14 @@ class AdminController extends Controller
 
         $delivery = $this->sendReturnPackageSms($recipient, $message);
         if (! $delivery['sent']) {
+            Log::error('Return pickup OTP SMS delivery failed.', [
+                'context' => $context,
+                'recipient' => $recipient,
+                'status' => $delivery['status'],
+            ]);
+
             abort(response()->json([
+                'code' => 'OTP_SMS_FAILED',
                 'message' => 'The OTP SMS could not be sent. Check SMS gateway settings and try again.',
             ], 502));
         }
@@ -1030,7 +1013,16 @@ class AdminController extends Controller
                 ->lockForUpdate()
                 ->findOrFail($packageId);
 
-            abort_if($stationId !== null && (int) $returnedPackage->station_id !== $stationId, 403);
+            if ($stationId !== null && (int) $returnedPackage->station_id !== $stationId) {
+                Log::warning('Single return pickup rejected: station mismatch.', [
+                    'actor_id' => $request->user()?->id,
+                    'scoped_station_id' => $stationId,
+                    'package_id' => $packageId,
+                    'package_station_id' => $returnedPackage->station_id,
+                ]);
+
+                abort(403, 'You can only assign pickup details to packages belonging to your own station.');
+            }
 
             $stationName = $returnedPackage->station?->name
                 ?? ($returnedPackage->station_id ? "Station #{$returnedPackage->station_id}" : 'Unassigned');
@@ -1159,7 +1151,15 @@ class AdminController extends Controller
     {
         $account = $request->user();
         $isAdmin = $this->isPrivilegedAccount($account);
-        $stationId = $this->stationScopeId($request);
+        $scopedStationId = $this->stationScopeId($request);
+        $effectiveStationId = $scopedStationId ?? ($account instanceof Station ? (int) $account->id : null);
+
+        if (! $isAdmin && $effectiveStationId === null) {
+            return response()->json([
+                'code' => 'STATION_REQUIRED',
+                'message' => 'Your account is not assigned to a station. Contact an administrator.',
+            ], 403);
+        }
 
         $validated = $request->validate([
             'package_ids' => ['required', 'array', 'min:1', 'max:500'],
@@ -1170,124 +1170,197 @@ class AdminController extends Controller
             'allow_cross_station' => ['nullable', 'boolean'],
         ]);
 
+        $allowCrossStation = $request->boolean('allow_cross_station');
+        if ($allowCrossStation && ! $isAdmin) {
+            return response()->json([
+                'code' => 'CROSS_STATION_FORBIDDEN',
+                'message' => 'Only administrator and superadmin accounts may perform cross-station mass assignments.',
+            ], 403);
+        }
+
         $packageIds = array_values(array_unique(array_map('intval', $validated['package_ids'])));
         $contact = $this->normalizeOtpContact($validated['agent_phone']);
 
-        $outcome = DB::transaction(function () use ($account, $isAdmin, $packageIds, $stationId, $validated, $contact): array {
-            $packages = ReturnedPackage::query()
-                ->with('station')
-                ->whereIn('id', $packageIds)
-                ->when(! $isAdmin && $stationId !== null, fn ($q) => $q->where('station_id', $stationId))
-                ->orderBy('id')
-                ->lockForUpdate()
-                ->get();
+        try {
+            $outcome = DB::transaction(function () use (
+                $account,
+                $isAdmin,
+                $allowCrossStation,
+                $packageIds,
+                $effectiveStationId,
+                $validated,
+                $contact
+            ): array {
+                $enforceStationScope = ! $isAdmin || ! $allowCrossStation;
 
-            abort_if($packages->count() !== count($packageIds), 403, 'One or more selected packages are unavailable for this account.');
+                $packages = ReturnedPackage::query()
+                    ->with('station')
+                    ->whereIn('id', $packageIds)
+                    ->when($enforceStationScope && $effectiveStationId !== null, fn ($q) => $q->where('station_id', $effectiveStationId))
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
 
-            $distinctStationIds = $packages->pluck('station_id')->filter()->unique()->values();
-            if ($distinctStationIds->count() > 1 && ! $isAdmin) {
-                abort(403, 'Only administrator accounts may perform mass assignments across different stations.');
-            }
+                if ($packages->count() !== count($packageIds)) {
+                    $foundIds = $packages->pluck('id')->map(fn ($id): int => (int) $id)->all();
+                    $missingOrUnauthorizedIds = array_values(array_diff($packageIds, $foundIds));
 
-            $existingPickups = ReturnPickup::query()
-                ->whereIn('returned_package_id', $packageIds)
-                ->lockForUpdate()
-                ->get()
-                ->keyBy('returned_package_id');
+                    return [
+                        'error_response' => response()->json([
+                            'code' => 'STATION_MISMATCH',
+                            'message' => 'You can only mass-assign pickup details to packages belonging to your own station.',
+                            'unauthorized_package_ids' => $missingOrUnauthorizedIds,
+                        ], 403),
+                    ];
+                }
 
-            if ($existingPickups->contains(fn (ReturnPickup $p): bool => (bool) $p->otp_verified)) {
-                abort(409, 'One or more selected packages already have a verified handover OTP.');
-            }
+                $distinctStationIds = $packages->pluck('station_id')->filter()->unique()->values();
+                if ($distinctStationIds->count() > 1) {
+                    if (! $isAdmin) {
+                        return [
+                            'error_response' => response()->json([
+                                'code' => 'MULTI_STATION_FORBIDDEN',
+                                'message' => 'Only administrator and superadmin accounts may perform mass assignments across different stations.',
+                            ], 403),
+                        ];
+                    }
 
-            $pendingPickup = $existingPickups->first(function (ReturnPickup $p): bool {
-                return ! $p->otp_verified
-                    && ($p->otp_sent_at !== null || ! empty($p->otp_hash) || ! empty($p->otp_code));
-            });
+                    $distinctLinehauls = $packages
+                        ->map(fn (ReturnedPackage $pkg): string => strtoupper(trim((string) ($pkg->linehaul_id ?? ''))))
+                        ->unique()
+                        ->values();
 
-            if ($pendingPickup) {
-                $anchorPkg = $packages->firstWhere('id', $pendingPickup->returned_package_id) ?? $packages->first();
-                $stationName = $anchorPkg?->station?->name
-                    ?? ($anchorPkg?->station_id ? "Station #{$anchorPkg->station_id}" : 'Unassigned');
+                    if ($distinctLinehauls->contains('') || $distinctLinehauls->count() > 1) {
+                        return [
+                            'error_response' => response()->json([
+                                'code' => 'LINEHAUL_MISMATCH',
+                                'message' => 'Cross-station mass assignment requires all selected packages to share the exact same Linehaul ID.',
+                            ], 422),
+                        ];
+                    }
+                }
+
+                $existingPickups = ReturnPickup::query()
+                    ->whereIn('returned_package_id', $packageIds)
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('returned_package_id');
+
+                if ($existingPickups->contains(fn (ReturnPickup $p): bool => (bool) $p->otp_verified)) {
+                    return [
+                        'error_response' => response()->json([
+                            'code' => 'OTP_ALREADY_VERIFIED',
+                            'message' => 'One or more selected packages already have a verified handover OTP.',
+                        ], 409),
+                    ];
+                }
+
+                $pendingPickup = $existingPickups->first(function (ReturnPickup $p): bool {
+                    return ! $p->otp_verified
+                        && ($p->otp_sent_at !== null || ! empty($p->otp_hash) || ! empty($p->otp_code));
+                });
+
+                if ($pendingPickup) {
+                    $anchorPkg = $packages->firstWhere('id', $pendingPickup->returned_package_id) ?? $packages->first();
+                    $stationName = $anchorPkg?->station?->name
+                        ?? ($anchorPkg?->station_id ? "Station #{$anchorPkg->station_id}" : 'Unassigned');
+
+                    return [
+                        'already_sent' => true,
+                        'pickup' => $pendingPickup,
+                        'package' => $anchorPkg,
+                        'station_name' => $stationName,
+                    ];
+                }
+
+                $now = $this->eatNow();
+                $sharedOtpCode = (string) random_int(100000, 999999);
+                $sharedOtpHash = Hash::make($sharedOtpCode);
+                $expiresAt = $now->copy()->addMinutes(self::OTP_TTL_MINUTES);
+                $actor = $this->resolveActorColumns($account);
+
+                $savedPickups = [];
+                foreach ($packages as $package) {
+                    $pickup = $existingPickups->get($package->id) ?? new ReturnPickup([
+                        'returned_package_id' => $package->id,
+                        'assigned_by' => $actor['user_id'],
+                        'assigned_by_station_id' => $actor['station_id'],
+                    ]);
+
+                    if (! $pickup->assigned_by && $actor['user_id']) {
+                        $pickup->assigned_by = $actor['user_id'];
+                    }
+                    if (! $pickup->assigned_by_station_id && $actor['station_id']) {
+                        $pickup->assigned_by_station_id = $actor['station_id'];
+                    }
+
+                    $pickup->forceFill([
+                        'agent_name' => trim($validated['agent_name']),
+                        'agent_phone' => $contact['recipient'],
+                        'agent_id_details' => trim($validated['agent_id_details']),
+                        'otp_code' => $sharedOtpCode,
+                        'otp_hash' => $sharedOtpHash,
+                        'otp_expires_at' => $expiresAt,
+                        'otp_sent_at' => $now,
+                        'otp_attempts' => 0,
+                        'otp_verified' => false,
+                        'otp_verified_at' => null,
+                        'verified_by' => null,
+                        'verified_by_station_id' => null,
+                    ])->save();
+
+                    $savedPickups[] = $pickup->fresh();
+                }
+
+                $stationSummary = $packages
+                    ->map(fn (ReturnedPackage $pkg): string => $pkg->station?->name
+                        ?? ($pkg->station_id ? "Station #{$pkg->station_id}" : 'Unassigned'))
+                    ->unique()
+                    ->implode(', ');
+
+                $simulated = $this->deliverPickupOtpToContact(
+                    $contact['channel'],
+                    $contact['recipient'],
+                    $sharedOtpCode,
+                    'bulk return pickup',
+                    trim($validated['agent_name']),
+                    $stationSummary !== '' ? $stationSummary : 'Assigned Station'
+                );
+
+                foreach ($distinctStationIds as $pkgStationId) {
+                    $channelLabel = $contact['channel'] === 'email' ? 'Email' : 'SMS';
+                    $count = count($savedPickups);
+                    SmsNotification::query()->create([
+                        'station_id' => $pkgStationId,
+                        'recipient_phone' => $contact['recipient'],
+                        'message_content' => "[{$channelLabel} OTP] Your Jumia Return Pickup OTP code for {$count} package(s) is: {$sharedOtpCode}. Valid for ".self::OTP_TTL_MINUTES.' minutes.',
+                        'status' => $simulated ? 'logged' : 'sent',
+                    ]);
+                }
 
                 return [
-                    'already_sent' => true,
-                    'pickup' => $pendingPickup,
-                    'package' => $anchorPkg,
-                    'station_name' => $stationName,
+                    'already_sent' => false,
+                    'pickups' => $savedPickups,
+                    'simulated' => $simulated,
                 ];
-            }
-
-            $now = $this->eatNow();
-            $sharedOtpCode = (string) random_int(100000, 999999);
-            $sharedOtpHash = Hash::make($sharedOtpCode);
-            $expiresAt = $now->copy()->addMinutes(self::OTP_TTL_MINUTES);
-            $actor = $this->resolveActorColumns($account);
-
-            $savedPickups = [];
-            foreach ($packages as $package) {
-                $pickup = $existingPickups->get($package->id) ?? new ReturnPickup([
-                    'returned_package_id' => $package->id,
-                    'assigned_by' => $actor['user_id'],
-                    'assigned_by_station_id' => $actor['station_id'],
-                ]);
-
-                if (! $pickup->assigned_by && $actor['user_id']) {
-                    $pickup->assigned_by = $actor['user_id'];
-                }
-                if (! $pickup->assigned_by_station_id && $actor['station_id']) {
-                    $pickup->assigned_by_station_id = $actor['station_id'];
-                }
-
-                $pickup->forceFill([
-                    'agent_name' => trim($validated['agent_name']),
-                    'agent_phone' => $contact['recipient'],
-                    'agent_id_details' => trim($validated['agent_id_details']),
-                    'otp_code' => $sharedOtpCode,
-                    'otp_hash' => $sharedOtpHash,
-                    'otp_expires_at' => $expiresAt,
-                    'otp_sent_at' => $now,
-                    'otp_attempts' => 0,
-                    'otp_verified' => false,
-                    'otp_verified_at' => null,
-                    'verified_by' => null,
-                    'verified_by_station_id' => null,
-                ])->save();
-
-                $savedPickups[] = $pickup->fresh();
-            }
-
-            $stationSummary = $packages
-                ->map(fn (ReturnedPackage $pkg): string => $pkg->station?->name
-                    ?? ($pkg->station_id ? "Station #{$pkg->station_id}" : 'Unassigned'))
-                ->unique()
-                ->implode(', ');
-
-            $simulated = $this->deliverPickupOtpToContact(
-                $contact['channel'],
-                $contact['recipient'],
-                $sharedOtpCode,
-                'bulk return pickup',
-                trim($validated['agent_name']),
-                $stationSummary !== '' ? $stationSummary : 'Assigned Station'
-            );
-
-            foreach ($distinctStationIds as $pkgStationId) {
-                $channelLabel = $contact['channel'] === 'email' ? 'Email' : 'SMS';
-                $count = count($savedPickups);
-                SmsNotification::query()->create([
-                    'station_id' => $pkgStationId,
-                    'recipient_phone' => $contact['recipient'],
-                    'message_content' => "[{$channelLabel} OTP] Your Jumia Return Pickup OTP code for {$count} package(s) is: {$sharedOtpCode}. Valid for ".self::OTP_TTL_MINUTES.' minutes.',
-                    'status' => $simulated ? 'logged' : 'sent',
+            });
+        } catch (\Throwable $exception) {
+            if (! ($exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface)) {
+                Log::error('Unexpected error during bulk return pickup assignment.', [
+                    'actor_id' => $account?->id,
+                    'scoped_station_id' => $effectiveStationId,
+                    'package_ids' => $packageIds,
+                    'exception' => $exception::class,
+                    'error' => $exception->getMessage(),
                 ]);
             }
 
-            return [
-                'already_sent' => false,
-                'pickups' => $savedPickups,
-                'simulated' => $simulated,
-            ];
-        });
+            throw $exception;
+        }
+
+        if (isset($outcome['error_response']) && $outcome['error_response'] instanceof JsonResponse) {
+            return $outcome['error_response'];
+        }
 
         if (! empty($outcome['already_sent'])) {
             /** @var ReturnPickup $existingPickup */
@@ -1731,18 +1804,21 @@ class AdminController extends Controller
             }
 
             $sentAt = $this->eatNow();
-            ReturnedPackage::query()->whereIn('id', $uniqueRequestedIds)->update([
-                'report_recipient' => $recipient,
-                'report_channel' => $channel,
-                'report_sent_at' => $sentAt,
-                'updated_at' => $sentAt,
-            ]);
+            $verifiedPackageIds = $orderedPackages->pluck('id')->map(fn ($id): int => (int) $id)->all();
+            if (! empty($verifiedPackageIds)) {
+                ReturnedPackage::query()->whereIn('id', $verifiedPackageIds)->update([
+                    'report_recipient' => $recipient,
+                    'report_channel' => $channel,
+                    'report_sent_at' => $sentAt,
+                    'updated_at' => $sentAt,
+                ]);
+            }
 
             return response()->json([
                 'success' => true,
                 'channel' => $channel,
                 'recipient' => $recipient,
-                'package_ids' => $uniqueRequestedIds,
+                'package_ids' => $verifiedPackageIds,
                 'sent_at' => $sentAt->toIso8601String(),
                 'sent_at_label' => $sentAt->format('Y-m-d H:i'),
                 'package_count' => $packageCount,
@@ -1840,6 +1916,21 @@ class AdminController extends Controller
                 return response()->json(['message' => 'This pickup OTP has already been verified.'], 409);
             }
 
+            if ((int) ($pickup->otp_attempts ?? 0) >= self::MAX_OTP_ATTEMPTS) {
+                return response()->json([
+                    'otp_expired' => true,
+                    'message' => 'Maximum OTP verification attempts reached. Click Resend OTP to generate a fresh code.',
+                ], 429);
+            }
+
+            $now = $this->eatNow();
+            if ($pickup->otp_expires_at !== null && $now->greaterThan($pickup->otp_expires_at)) {
+                return response()->json([
+                    'otp_expired' => true,
+                    'message' => 'This handover OTP has expired. Click Resend OTP to generate a new code.',
+                ], 422);
+            }
+
             $normalizedRecipient = strtolower(trim((string) $pickup->agent_phone));
 
             $requestedPickupIds = array_values(array_unique(array_filter(
@@ -1859,7 +1950,7 @@ class AdminController extends Controller
                 ->when($stationId !== null, function ($q) use ($stationId): void {
                     $q->whereHas('returnedPackage', fn ($pkgQuery) => $pkgQuery->where('station_id', $stationId));
                 })
-                ->where(function ($query) use ($pickup, $anchorStationId, $requestedPickupIds, $requestedPackageIds): void {
+                ->where(function ($query) use ($pickup): void {
                     $query->whereKey($pickup->id);
 
                     if (! empty($pickup->otp_code)) {
@@ -1868,43 +1959,57 @@ class AdminController extends Controller
                                 ->where('otp_expires_at', $pickup->otp_expires_at);
                         });
                     }
-
-                    $query->orWhere(function ($sameStationSub) use ($anchorStationId, $requestedPickupIds, $requestedPackageIds): void {
-                        $sameStationSub->whereHas('returnedPackage', function ($pkgQuery) use ($anchorStationId): void {
-                            if ($anchorStationId !== null) {
-                                $pkgQuery->where('station_id', $anchorStationId);
-                            } else {
-                                $pkgQuery->whereNull('station_id');
-                            }
-                        });
-
-                        $sameStationSub->where(function ($inner) use ($requestedPickupIds, $requestedPackageIds): void {
-                            if (! empty($requestedPickupIds)) {
-                                $inner->orWhereIn('id', $requestedPickupIds);
-                            }
-                            if (! empty($requestedPackageIds)) {
-                                $inner->orWhereIn('returned_package_id', $requestedPackageIds);
-                            }
-                        });
-                    });
                 })
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
+
+            if ($batchPickups->isEmpty()) {
+                $batchPickups = collect([$pickup]);
+            }
+
+            $batchPackageIds = $batchPickups->pluck('returned_package_id')->filter()->unique()->map(fn ($v): int => (int) $v)->all();
+
+            if (! empty($requestedPackageIds) && count($batchPackageIds) > 1) {
+                $missingPackageIds = array_values(array_diff($batchPackageIds, $requestedPackageIds));
+                if (! empty($missingPackageIds)) {
+                    $missingTrackings = ReturnedPackage::query()
+                        ->whereIn('id', $missingPackageIds)
+                        ->pluck('tracking_number')
+                        ->values()
+                        ->all();
+
+                    return response()->json([
+                        'incomplete_otp_batch' => true,
+                        'required_package_ids' => $batchPackageIds,
+                        'missing_package_ids' => $missingPackageIds,
+                        'missing_tracking_numbers' => $missingTrackings,
+                        'message' => 'Please select all order numbers awaiting this OTP before confirming handover.',
+                    ], 422);
+                }
+            }
+
+            if (! empty($requestedPickupIds)) {
+                $allowedPickupIds = $batchPickups->pluck('id')->map(fn ($v): int => (int) $v)->all();
+                $invalidRequestedPickups = array_values(array_diff($requestedPickupIds, $allowedPickupIds));
+                if (! empty($invalidRequestedPickups)) {
+                    return response()->json([
+                        'message' => 'One or more requested pickups do not match this OTP batch.',
+                    ], 422);
+                }
+            }
 
             $submittedCode = trim((string) $request->input('otp_code'));
             $matchesHash = ! empty($pickup->otp_hash) && Hash::check($submittedCode, (string) $pickup->otp_hash);
             $matchesLegacyCode = ! empty($pickup->otp_code) && hash_equals((string) $pickup->otp_code, $submittedCode);
 
             if ($matchesHash || $matchesLegacyCode) {
-                $now = $this->eatNow();
-
                 $recipientEmail = filter_var($normalizedRecipient, FILTER_VALIDATE_EMAIL)
                     ? $normalizedRecipient
                     : null;
 
                 $verifiedPickupIds = $batchPickups->pluck('id')->all();
-                $verifiedPackageIds = $batchPickups->pluck('returned_package_id')->filter()->unique()->values()->all();
+                $verifiedPackageIds = $batchPackageIds;
                 $actor = $this->resolveActorColumns($request->user());
 
                 ReturnPickup::query()->whereIn('id', $verifiedPickupIds)->update([
@@ -2019,9 +2124,17 @@ class AdminController extends Controller
                 ]);
             }
 
-            $pickup->increment('otp_attempts');
+            ReturnPickup::query()
+                ->whereIn('id', $batchPickups->pluck('id')->all())
+                ->increment('otp_attempts');
 
-            return response()->json(['message' => 'Invalid OTP code provided.'], 400);
+            $remainingAttempts = max(0, self::MAX_OTP_ATTEMPTS - ((int) ($pickup->otp_attempts ?? 0) + 1));
+
+            return response()->json([
+                'message' => $remainingAttempts > 0
+                    ? "Invalid OTP code provided. {$remainingAttempts} attempt(s) remaining."
+                    : 'Invalid OTP code provided. Maximum attempts reached; please resend OTP.',
+            ], 400);
         });
     }
 
@@ -2045,12 +2158,15 @@ class AdminController extends Controller
 
     public function processCustomerSmsReminders(Request $request, $stationId)
     {
-        $station = Station::with('masterLists')->findOrFail($stationId);
+        $targetStationId = (int) $stationId;
+        $this->authorizeStationAccess($request, $targetStationId);
+
+        $station = Station::with('masterLists')->findOrFail($targetStationId);
         $eatNow = $this->eatNow();
 
         $sentCount = 0;
         foreach ($station->masterLists as $item) {
-            if (! empty($item->customer_phone)) {
+            if (! empty($item->customer_phone) && ! empty($item->expiration_date)) {
                 $expiration = Carbon::parse($item->expiration_date, 'Africa/Nairobi');
                 $daysRemaining = $eatNow->diffInDays($expiration, false);
 
@@ -2086,9 +2202,12 @@ class AdminController extends Controller
 
     public function getStationDetails($stationId)
     {
+        $targetStationId = (int) $stationId;
+        $this->authorizeStationAccess(request(), $targetStationId);
+
         $station = Station::with(['masterLists' => function ($query) {
             $query->where('is_active', true);
-        }])->findOrFail($stationId);
+        }])->findOrFail($targetStationId);
 
         $masterList = $station->masterLists->map(function ($item) {
             return [
@@ -2108,6 +2227,8 @@ class AdminController extends Controller
 
     public function updateStationSettings(Request $request)
     {
+        abort_if(! $this->isPrivilegedAccount($request->user()), 403, 'Only administrators can update station security settings.');
+
         $request->validate([
             'station_ids' => 'required',
             'disable_manual' => 'required|boolean',
@@ -2203,6 +2324,8 @@ class AdminController extends Controller
     public function getMasterListItems(Request $request, $stationId)
     {
         $resolvedId = $this->resolveMasterListStationId($request, $stationId) ?? (int) $stationId;
+        $this->authorizeStationAccess($request, $resolvedId);
+
         $masterList = MasterList::where('station_id', $resolvedId)
             ->where('is_active', true)
             ->latest()
@@ -2217,6 +2340,7 @@ class AdminController extends Controller
     public function clearMasterList(Request $request, $stationId)
     {
         $resolvedId = $this->resolveMasterListStationId($request, $stationId) ?? (int) $stationId;
+        $this->authorizeStationAccess($request, $resolvedId);
 
         MasterList::where('station_id', $resolvedId)
             ->where('is_active', true)
@@ -2270,28 +2394,33 @@ class AdminController extends Controller
 
     public function saveAndArchiveBatch(Request $request, $stationId)
     {
-        $station = Station::findOrFail($stationId);
+        $targetStationId = (int) $stationId;
+        $this->authorizeStationAccess($request, $targetStationId);
 
-        $activeLogs = ScanLog::where('station_id', $stationId)
-            ->where('is_archived', false)
-            ->get();
+        $station = Station::findOrFail($targetStationId);
 
-        if ($activeLogs->isNotEmpty()) {
-            PublishedAuditLog::create([
-                'station_id' => $station->id,
-                'audit_date' => $this->eatToday(),
-                'snapshot_data' => $activeLogs->toArray(),
-                'published_by' => Auth::id() ?? $station->id,
-            ]);
-
-            ScanLog::where('station_id', $stationId)
+        DB::transaction(function () use ($station): void {
+            $activeLogs = ScanLog::where('station_id', $station->id)
                 ->where('is_archived', false)
-                ->update(['is_archived' => true]);
-        }
+                ->get();
 
-        MasterList::where('station_id', $stationId)
-            ->where('is_active', true)
-            ->update(['is_active' => false]);
+            if ($activeLogs->isNotEmpty()) {
+                PublishedAuditLog::create([
+                    'station_id' => $station->id,
+                    'audit_date' => $this->eatToday(),
+                    'snapshot_data' => $activeLogs->toArray(),
+                    'published_by' => Auth::id() ?? $station->id,
+                ]);
+
+                ScanLog::where('station_id', $station->id)
+                    ->where('is_archived', false)
+                    ->update(['is_archived' => true]);
+            }
+
+            MasterList::where('station_id', $station->id)
+                ->where('is_active', true)
+                ->update(['is_active' => false]);
+        });
 
         return response()->json([
             'status' => 'success',
@@ -2305,29 +2434,33 @@ class AdminController extends Controller
             'station_id' => 'required|exists:stations,id',
         ]);
 
-        $stationId = $request->station_id;
+        $stationId = (int) $request->station_id;
+        $this->authorizeStationAccess($request, $stationId);
+
         $station = Station::findOrFail($stationId);
 
-        $activeLogs = ScanLog::where('station_id', $stationId)
-            ->where('is_archived', false)
-            ->get();
-
-        if ($activeLogs->isNotEmpty()) {
-            PublishedAuditLog::create([
-                'station_id' => $station->id,
-                'audit_date' => $this->eatToday(),
-                'snapshot_data' => $activeLogs->toArray(),
-                'published_by' => Auth::id() ?? $station->id,
-            ]);
-
-            ScanLog::where('station_id', $stationId)
+        DB::transaction(function () use ($station): void {
+            $activeLogs = ScanLog::where('station_id', $station->id)
                 ->where('is_archived', false)
-                ->update(['is_archived' => true]);
-        }
+                ->get();
 
-        MasterList::where('station_id', $stationId)
-            ->where('is_active', true)
-            ->update(['is_active' => false]);
+            if ($activeLogs->isNotEmpty()) {
+                PublishedAuditLog::create([
+                    'station_id' => $station->id,
+                    'audit_date' => $this->eatToday(),
+                    'snapshot_data' => $activeLogs->toArray(),
+                    'published_by' => Auth::id() ?? $station->id,
+                ]);
+
+                ScanLog::where('station_id', $station->id)
+                    ->where('is_archived', false)
+                    ->update(['is_archived' => true]);
+            }
+
+            MasterList::where('station_id', $station->id)
+                ->where('is_active', true)
+                ->update(['is_active' => false]);
+        });
 
         return back()->with('success', 'Batch successfully saved, locked for future reference, and cleared from the client PWA.');
     }
@@ -2473,7 +2606,8 @@ class AdminController extends Controller
     {
         $resolvedStationId = $this->resolveMasterListStationId($request, $stationId);
         if (! $resolvedStationId) {
-            $station = Station::query()->first();
+            $scoped = $this->stationScopeId($request);
+            $station = $scoped !== null ? Station::query()->find($scoped) : Station::query()->first();
             $resolvedStationId = $station?->id;
         } else {
             $station = Station::query()->find($resolvedStationId);
@@ -2486,6 +2620,8 @@ class AdminController extends Controller
                 ? response()->json(['message' => $msg, 'errors' => ['station_id' => [$msg]]], 422)
                 : back()->withErrors(['station_id' => $msg]);
         }
+
+        $this->authorizeStationAccess($request, (int) $station->id, 'You are not authorized to upload a master list for this station.');
 
         $uploadedFile = $this->resolveMasterListUploadedFile($request);
         $path = $uploadedFile?->getRealPath();
@@ -2616,7 +2752,8 @@ class AdminController extends Controller
             'audit_date' => 'required|date',
         ]);
 
-        $station = Station::first();
+        $scopedStationId = $this->stationScopeId($request);
+        $station = $scopedStationId !== null ? Station::find($scopedStationId) : Station::first();
         if (! $station) {
             return back()->with('error', 'Please create a station account first before publishing audit logs.');
         }
@@ -2631,7 +2768,7 @@ class AdminController extends Controller
             'station_id' => $station->id,
             'audit_date' => $date,
             'snapshot_data' => $logs->toArray(),
-            'published_by' => $station->id,
+            'published_by' => Auth::id() ?? $station->id,
         ]);
 
         return back()->with('success', 'Audit log locked & published successfully for '.$date);
@@ -2639,16 +2776,19 @@ class AdminController extends Controller
 
     public function publishAuditLog(Request $request, $stationId)
     {
+        $targetStationId = (int) $stationId;
+        $this->authorizeStationAccess($request, $targetStationId);
+
         $date = $request->input('audit_date', $this->eatToday()->toDateString());
-        $logs = ScanLog::where('station_id', $stationId)
+        $logs = ScanLog::where('station_id', $targetStationId)
             ->whereDate('scanned_at', $date)
             ->get();
 
         $published = PublishedAuditLog::create([
-            'station_id' => $stationId,
+            'station_id' => $targetStationId,
             'audit_date' => $date,
             'snapshot_data' => $logs->toArray(),
-            'published_by' => 1,
+            'published_by' => Auth::id() ?? $targetStationId,
         ]);
 
         return response()->json(['message' => 'Audit log locked & published successfully.', 'published' => $published]);
