@@ -73,4 +73,10 @@ class Station extends Authenticatable
     {
         return $this->hasMany(SmsNotification::class);
     }
+
+    public function rent()
+    {
+        return $this->hasOne(\App\Models\StationRent::class);
+    }
+    
 }
