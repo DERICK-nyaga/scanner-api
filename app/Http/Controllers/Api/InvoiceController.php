@@ -137,23 +137,84 @@ class InvoiceController extends Controller
         ]);
     }
 
-    public function file(Request $request, Invoice $invoice): BinaryFileResponse
+    public function file(Request $request, string $invoice): BinaryFileResponse
     {
+        $model = $this->resolveInvoice($invoice, includeTrashed: false);
+        abort_if(! $model, 404, 'Invoice not found.');
+
         if (! $this->isPrivileged($request)) {
-            abort_unless((int) $invoice->station_id === $this->resolveStationId($request), 403);
+            abort_unless((int) $model->station_id === $this->resolveStationId($request), 403);
         }
 
-        abort_unless($invoice->file_path && Storage::disk('local')->exists($invoice->file_path), 404);
+        abort_unless($model->file_path && Storage::disk('local')->exists($model->file_path), 404);
 
-        $filename = addslashes($invoice->original_filename ?? basename($invoice->file_path));
+        $filename = addslashes($model->original_filename ?? basename($model->file_path));
 
         return response()->file(
-            Storage::disk('local')->path($invoice->file_path),
+            Storage::disk('local')->path($model->file_path),
             [
-                'Content-Type'        => $invoice->mime_type ?? 'application/octet-stream',
+                'Content-Type'        => $model->mime_type ?? 'application/octet-stream',
                 'Content-Disposition' => "inline; filename=\"{$filename}\"",
             ]
         );
+    }
+
+    public function destroy(Request $request, string $invoice): JsonResponse
+    {
+        $forceDelete = $request->boolean('force') && $this->isPrivileged($request);
+        $model = $this->resolveInvoice($invoice, includeTrashed: $forceDelete);
+        abort_if(! $model, 404, 'Invoice not found.');
+
+        if (! $this->isPrivileged($request)) {
+            abort_unless((int) $model->station_id === $this->resolveStationId($request), 403);
+        }
+
+        $filePath = $model->file_path;
+
+        if ($forceDelete) {
+            if (method_exists($model, 'forceDelete')) {
+                $model->forceDelete();
+            } else {
+                $model->delete();
+            }
+
+            if ($filePath && Storage::disk('local')->exists($filePath)) {
+                Storage::disk('local')->delete($filePath);
+            }
+        } else {
+            $model->delete();
+        }
+
+        return response()->json([
+            'message' => $forceDelete
+                ? 'Invoice permanently deleted.'
+                : 'Invoice moved to deleted records archive.',
+        ]);
+    }
+
+    private function resolveInvoice(string $key, bool $includeTrashed = false): ?Invoice
+    {
+        $query = Invoice::query();
+        if ($includeTrashed && method_exists(Invoice::class, 'withTrashed')) {
+            $query = $query->withTrashed();
+        }
+
+        if (ctype_digit($key)) {
+            $byId = (clone $query)->whereKey((int) $key)->first();
+            if ($byId) {
+                return $byId;
+            }
+        }
+
+        $instance = new Invoice();
+        if (method_exists($instance, 'resolveRouteBinding')) {
+            $bound = $instance->resolveRouteBinding($key);
+            if ($bound instanceof Invoice) {
+                return $bound;
+            }
+        }
+
+        return null;
     }
 
     private function isPrivileged(Request $request): bool
