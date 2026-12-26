@@ -19,8 +19,8 @@ class PasswordlessAuthController extends Controller
 {
     public function showLoginForm(Request $request, UnauthenticatedAccessLimiter $guestAccessLimiter)
     {
-        if (Auth::guard('station')->check() || Auth::guard('web')->check()) {
-            return redirect()->intended(route('dashboard.index'));
+        if ($redirect = $this->redirectIfAuthenticated($request)) {
+            return $redirect;
         }
 
         if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
@@ -47,8 +47,8 @@ class PasswordlessAuthController extends Controller
 
     public function showOtpForm(Request $request, UnauthenticatedAccessLimiter $guestAccessLimiter)
     {
-        if (Auth::guard('station')->check() || Auth::guard('web')->check()) {
-            return redirect()->intended(route('dashboard.index'));
+        if ($redirect = $this->redirectIfAuthenticated($request)) {
+            return $redirect;
         }
 
         if ($guestAccessLimiter->isDeviceBlacklisted($request)) {
@@ -298,7 +298,7 @@ class PasswordlessAuthController extends Controller
         Auth::guard('station')->logout();
         Auth::guard('station')->login($station, remember: false);
         $request->session()->regenerate();
-        $request->session()->forget('pending_login_email');
+        $request->session()->forget(['pending_login_email', 'url.intended']);
         $request->session()->put('login_expires_at', now()->addHours(5));
         $station->forceFill([
             'email_verified_at' => $station->email_verified_at ?? now(),
@@ -310,9 +310,10 @@ class PasswordlessAuthController extends Controller
         Log::channel('single')->info('STATION LOGIN OTP VERIFIED', [
             'station_id' => $station->id,
             'email' => $station->email,
+            'role' => $station->role,
         ]);
 
-        return redirect()->intended(route('dashboard.index'));
+        return redirect()->to($this->dashboardUrlFor($station));
     }
 
     public function logout(Request $request)
@@ -343,6 +344,32 @@ class PasswordlessAuthController extends Controller
         return redirect()
             ->route('login')
             ->with('success', 'You have been successfully signed out.');
+    }
+
+    private function redirectIfAuthenticated(Request $request)
+    {
+        $user = Auth::guard('station')->user() ?? Auth::guard('web')->user();
+        if (! $user) {
+            return null;
+        }
+
+        $request->session()->forget('url.intended');
+
+        return redirect()->to($this->dashboardUrlFor($user));
+    }
+
+    private function isPrivilegedRole(?string $role): bool
+    {
+        return in_array(Str::lower(trim((string) $role)), ['admin', 'superadmin'], true);
+    }
+
+    private function dashboardUrlFor(?object $account): string
+    {
+        if ($account && $this->isPrivilegedRole($account->role ?? null)) {
+            return url('admin/dashboard');
+        }
+
+        return route('dashboard.index');
     }
 
     /**
