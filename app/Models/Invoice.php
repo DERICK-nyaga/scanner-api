@@ -2,11 +2,16 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasMaskedRouteKey;
+use App\Models\Concerns\RecordsDeletions;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Invoice extends Model
 {
+    use HasMaskedRouteKey, RecordsDeletions, SoftDeletes;
+
     protected $fillable = [
         'station_id',
         'invoice_number',
@@ -41,6 +46,6 @@ class Invoice extends Model
 
     public function getFileUrlAttribute(): ?string
     {
-        return $this->file_path ? route('api.invoices.file', $this->id) : null;
+        return $this->file_path ? route('api.invoices.file', $this) : null;
     }
 }
